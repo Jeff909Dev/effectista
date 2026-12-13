@@ -264,3 +264,60 @@ TEST_CASE ("realtime: BUILD UPS with pads, roll, levers, DROP, bank and mode cha
         CHECK (difference < -144);
     }
 }
+
+TEST_CASE ("realtime: auto crosses the pitch threshold on a grid line, changes all 3 banks and drops without allocating")
+{
+    constexpr int n = 4096 * 112;
+    const auto in = plus (noise (n, 0.1, 23), sine (n, 432, 0.4));
+    for (double rate : { 44100.0, 48000.0 })
+    {
+        // Put beat 16 (75% of a four-bar run starting at beat 4) exactly on a
+        // sample inside a chunk. Block-local ppq arithmetic can straddle 16 by one ulp.
+        const int pitchAt = rate == 44100 ? 319549 : 336097;
+        const double initial = 16 - pitchAt * 120.0 / (60 * rate);
+        auto timeline = Timeline::at (120, rate).jump (0, initial);
+        auto play = [&] (int block) {
+            Plugin p;
+            p.set ("build.on", 1).set ("build.length", 0).set ("sampler.roll", 2)
+                .set ("sampler.colorType", 4).set ("sampler.color", 0.6).prepare (rate, 512);
+            p->setPlayHead (p.head.get());
+            p.head->timeline = &timeline;
+            Stereo out (n);
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            long allocations = 0;
+            for (int at = 0; at < n; at += block)
+            {
+                if (at == 4096) p.set ("build.auto", 1);
+                if (at == 8192) p.set ("build.auto", 0);
+                if (at == 4096 * 20) p.set ("sampler.pad.a", 1).set ("build.lever3.on", 1);
+                if (at == 4096 * 24) p.set ("sampler.bank", 1).set ("sampler.pad.c", 1);
+                if (at == 4096 * 35) p.set ("build.roll.bank", 1).set ("build.roll.pad", 2);
+                if (at == 4096 * 47) p.set ("build.hit.bank", 1).set ("build.hit.pad", 2);
+                if (at == 4096 * 60) p.set ("build.roll.bank", 0).set ("build.roll.pad", 1);
+                if (at == 4096 * 85)
+                {
+                    CHECK (p->state().view().run.running);
+                    p.set ("build.drop", 1);
+                }
+                p.head->sample = at;
+                std::copy_n (in.l.data() + at, block, buffer.getWritePointer (0));
+                std::copy_n (in.r.data() + at, block, buffer.getWritePointer (1));
+                {
+                    CountAllocations scope;
+                    p->processBlock (buffer, midi);
+                    allocations += scope.count();
+                }
+                std::copy_n (buffer.getReadPointer (0), block, out.l.data() + at);
+                std::copy_n (buffer.getReadPointer (1), block, out.r.data() + at);
+            }
+            CHECK_EQ (allocations, 0L);
+            CHECK (! p->state().view().run.running && ! p->state().view().dropped);
+            return out;
+        };
+        const auto small = play (1), big = play (4096);
+        const double difference = maxDiffDb (small, big, 0, 0, n);
+        std::printf ("    AUTO at %.0f Hz, blocks 1 vs 4096: %.2f dBFS\n", rate, difference);
+        CHECK (difference < -144);
+    }
+}

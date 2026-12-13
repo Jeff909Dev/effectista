@@ -180,6 +180,18 @@ namespace
         out.push_back (knob ("sampler.volume", "SAMPLER VOLUME", { "", -40, 6, 0, Unit::db, 0 }));
         for (size_t i = first; i < out.size(); ++i)
             out[i].version = 2;
+        const auto automatic = out.size();
+        out.push_back (boolean ("build.auto", "START BUILD", false));
+        bank.id = "build.roll.bank";
+        bank.name = "ROLL BANK";
+        out.push_back (bank);
+        out.push_back (choice ("build.roll.pad", "ROLL SOUND", { "A", "B", "C", "D" }, 0));
+        bank.id = "build.hit.bank";
+        bank.name = "HIT BANK";
+        out.push_back (bank);
+        out.push_back (choice ("build.hit.pad", "DROP HIT", { "A", "B", "C", "D" }, 3));
+        for (size_t i = automatic; i < out.size(); ++i)
+            out[i].version = 3;
         return out;
     }
 }

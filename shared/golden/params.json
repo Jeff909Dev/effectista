@@ -1,5 +1,5 @@
 {
- "about": "Every host parameter in host order (contract.ts § Host parameters, PARAMS; paramSpecs in plugin/src/domain/Params.cpp, whose APVTS layout adds them in this order): its stable id, the name a host shows, its type, and a float's range, default, step and unit, a choice's choices and default index, a bool's default. Never reorder or rename: only append. The first 53 keep AU version 1. BUILD UPS uses version 2.",
+ "about": "Every host parameter in host order (contract.ts § Host parameters, PARAMS; paramSpecs in plugin/src/domain/Params.cpp, whose APVTS layout adds them in this order): its stable id, the name a host shows, its type, and a float's range, default, step and unit, a choice's choices and default index, a bool's default. Never reorder or rename: only append. The first 53 keep AU version 1. The next 19 use version 2 and the last 5 use version 3.",
  "cases": [
   {
    "name": "the whole table",
@@ -720,6 +720,59 @@
      "step": 0,
      "unit": "dB",
      "version": 2
+    },
+    {
+     "id": "build.auto",
+     "name": "START BUILD",
+     "type": "bool",
+     "default": 0,
+     "version": 3
+    },
+    {
+     "id": "build.roll.bank",
+     "name": "ROLL BANK",
+     "type": "int",
+     "default": 0,
+     "min": 0,
+     "max": 63,
+     "step": 1,
+     "version": 3
+    },
+    {
+     "id": "build.roll.pad",
+     "name": "ROLL SOUND",
+     "type": "choice",
+     "default": 0,
+     "choices": [
+      "A",
+      "B",
+      "C",
+      "D"
+     ],
+     "version": 3
+    },
+    {
+     "id": "build.hit.bank",
+     "name": "HIT BANK",
+     "type": "int",
+     "default": 0,
+     "min": 0,
+     "max": 63,
+     "step": 1,
+     "version": 3
+    },
+    {
+     "id": "build.hit.pad",
+     "name": "DROP HIT",
+     "type": "choice",
+     "default": 3,
+     "choices": [
+      "A",
+      "B",
+      "C",
+      "D"
+     ],
+     "version": 3
     }
    ]
   }

@@ -1,7 +1,8 @@
 import { MODE_LABELS, type EngineState } from "@shared/contract";
 import { useEffect } from "react";
 import type { HostWindow } from "./bridge/connect";
-import { BuildBar, BuildUpsPanel } from "./components/build-ups/build-ups-panel";
+import { BuildUpsPanel } from "./components/build-ups/build-ups-panel";
+import { useLeverHolds } from "./components/build-ups/lever-fx";
 import { Footer } from "./components/footer";
 import { Header } from "./components/header";
 import { TooltipLayer } from "./components/overlay/tooltip-layer";
@@ -55,18 +56,24 @@ const SINGLE_COLUMNS = "28px minmax(0,1fr)";
  */
 function Main({ state }: { state: EngineState }) {
   const step = state.mode === "step";
+  const build = state.mode === "build";
   const patternSettings = usePatternSettings();
+  const holds = useLeverHolds();
   return (
     <main
       data-mode={state.mode}
       aria-label={MODE_LABELS[state.mode]}
-      className="grid min-h-0 flex-1 gap-x-2 gap-y-2 px-3 py-2"
-      style={{ gridTemplateColumns: step ? STEP_COLUMNS : SINGLE_COLUMNS, gridTemplateRows: "minmax(0,1fr) auto" }}
+      className={`grid min-h-0 flex-1 gap-x-2 px-3 py-2 ${build ? "gap-y-1" : "gap-y-2"}`}
+      style={{ gridTemplateColumns: step ? STEP_COLUMNS : SINGLE_COLUMNS, gridTemplateRows: build ? "minmax(0,1fr) 16px auto" : "minmax(0,1fr) auto" }}
     >
       <SpectrumAxis className="col-start-1 row-start-1" />
-      <SpectrumView className="col-start-2 row-start-1" pattern={step ? state.step : null} standalone={state.standalone} />
-      {state.mode === "build" && <BuildBar length={state.build.length} />}
-      {state.mode === "build" && <BuildUpsPanel build={state.build} />}
+      <SpectrumView
+        className="col-start-2 row-start-1"
+        pattern={step ? state.step : null}
+        run={build && state.build.auto.running ? { startPpq: state.build.auto.startPpq, bars: state.build.auto.bars } : null}
+        standalone={state.standalone}
+      />
+      {build && <BuildUpsPanel build={state.build} holds={holds} />}
       {step && <StepFxPanel fx={state.step} settings={patternSettings} />}
       {state.mode === "single" && <SingleChain single={state.single} className="col-span-full row-start-2" />}
     </main>

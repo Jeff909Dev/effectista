@@ -18,11 +18,14 @@ export const factoryBanks = () => [
 ];
 
 /** Shared by the mock and the JUCE stand-in in the browser checks. */
-export function freshBuild(): BuildState {
+export function freshBuild(banks = factoryBanks()): BuildState {
+  const sound = (pad: number) => ({ bank: 0, pad, name: banks[0]!.pads[pad]!.name, loaded: banks[0]!.pads[pad]!.loaded });
   return {
+    auto: { running: false, startPpq: 0, bars: 8 },
+    autoPressed: false, rollSound: sound(0), hitSound: sound(3),
     on: false, amount: 0, length: 1, drop: false, dropped: false,
     levers: [0, 1, 2].map((type) => ({ on: false, type })),
-    bank: 0, bankIndex: 0, pads: [false, false, false, false], banks: factoryBanks(),
+    bank: 0, bankIndex: 0, pads: [false, false, false, false], banks,
     roll: 0, color: 0, colorType: 0, volume: 0,
   };
 }

@@ -44,8 +44,24 @@ struct Bank
     std::array<Pad, 4> pads;
 };
 
+struct SoundChoice
+{
+    int bank = 0, pad = 0;
+    friend bool operator== (const SoundChoice&, const SoundChoice&) = default;
+};
+
+struct AutoRun
+{
+    bool running = false;
+    double startPpq = 0;
+    int bars = 8;
+    friend bool operator== (const AutoRun&, const AutoRun&) = default;
+};
+
 struct BuildControls
 {
+    bool autoPressed = false;
+    SoundChoice rollSound, hitSound { 0, 3 };
     bool on = false, drop = false;
     double amount = 0, color = 0, volume = 0;
     int length = 1, bank = 0, roll = 0, colorType = 0;
@@ -63,7 +79,9 @@ struct EngineView
     StepFx step;
     BuildControls build;
     bool dropped = false;
+    AutoRun run;
     std::vector<Bank> banks;
+    Pad rollSound, hitSound;
     double mix = 1, output = 0;
     bool bypass = false;
     std::string preset;

@@ -36,11 +36,10 @@ describe("contract", () => {
   });
 
   it("keeps the first 53 AU hints at 1 and gives every appended parameter a newer hint", () => {
-    expect(PARAMS).toHaveLength(72);
+    expect(PARAMS).toHaveLength(77);
     PARAMS.forEach((p, i) => {
       const version = p.version;
-      if (i < 53) expect(version).toBe(1);
-      else expect(version).toBeGreaterThan(1);
+      expect(version).toBe(i < 53 ? 1 : i < 72 ? 2 : 3);
     });
   });
 

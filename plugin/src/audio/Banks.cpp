@@ -1,4 +1,5 @@
 #include "Banks.h"
+#include "../domain/PluginState.h"
 #include "Dsp.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -94,22 +95,23 @@ Banks::~Banks()
     stopThread (-1);
 }
 
-void Banks::prepare (double sampleRate, const std::atomic<float>& selection)
+void Banks::prepare (double sampleRate, const ParamAtomics& params)
 {
     if (rate == sampleRate) return;
     stopThread (-1);
     {
         const std::scoped_lock guard (ownership);
-        pinned = published = nullptr;
-        for (size_t i = 0; i < paths.size(); ++i)
-            for (auto& pad : catalog[i].pads)
-            {
-                pad.loaded = false;
-                pad.seconds = 0;
-            }
-        current.reset();
-        retired.clear();
-        selected = &selection;
+        const auto init = [] (Slot& slot, const std::atomic<float>* bank, const std::atomic<float>* pad) {
+            slot.pinned = slot.published = nullptr;
+            slot.current.reset();
+            slot.retired.clear();
+            slot.bank = bank;
+            slot.pad = pad;
+            slot.last = { -1, -1 };
+        };
+        init (browse, params.bank, nullptr);
+        init (roll, params.rollBank, params.rollPad);
+        init (hit, params.hitBank, params.hitPad);
         rate = sampleRate;
         synthesize();
         ++changes;
@@ -121,10 +123,21 @@ void Banks::prepare (double sampleRate, const std::atomic<float>& selection)
     }
 }
 
-std::vector<Bank> Banks::view() const
+void Banks::describeView (EngineView& v) const
 {
     const std::scoped_lock guard (ownership);
-    return catalog;
+    v.banks = catalog;
+    if (browse.current && browse.current->index == clamp (v.build.bank))
+        describe (v.banks[(size_t) browse.current->index], *browse.current, rate);
+    const auto sound = [this] (const Slot& slot, SoundChoice choice) {
+        const auto bank = (size_t) clamp (choice.bank), pad = (size_t) choice.pad;
+        auto info = catalog[bank].pads[pad];
+        if (bank < paths.size())
+            info.loaded = slot.current && slot.last == choice && ! slot.current->pads[pad].frames.empty();
+        return info;
+    };
+    v.rollSound = sound (roll, v.build.rollSound);
+    v.hitSound = sound (hit, v.build.hitSound);
 }
 
 void Banks::run()
@@ -132,71 +145,80 @@ void Banks::run()
     juce::AudioFormatManager formats;
     formats.registerFormat (new juce::WavAudioFormat(), true);
     formats.registerFormat (new juce::AiffAudioFormat(), false);
-    int last = -1;
     while (! threadShouldExit())
     {
-        const int index = clamp ((int) selected->load());
-        if (index == last)
+        for (auto* slot : { &browse, &roll, &hit })
         {
-            wait (10);
-            continue;
-        }
-        std::unique_ptr<Sounds> next;
-        if (index < (int) paths.size())
-        {
-            next = std::make_unique<Sounds>();
-            next->index = index;
-            for (size_t i = 0; i < 4; ++i)
+            const auto selection = [this, slot] {
+                return SoundChoice { clamp ((int) slot->bank->load()), slot->pad ? (int) slot->pad->load() : -1 };
+            };
+            const auto wanted = selection();
+            if (wanted == slot->last) continue;
+            const size_t bank = (size_t) wanted.bank;
+            std::unique_ptr<Sounds> next;
+            if (bank < paths.size())
             {
-                if (threadShouldExit() || index != (int) selected->load())
+                next = std::make_unique<Sounds>();
+                next->index = wanted.bank;
+                next->pad = wanted.pad;
+                for (size_t i = 0; i < 4; ++i)
                 {
-                    next.reset();
-                    break;
+                    if (threadShouldExit()) return;
+                    if (wanted != selection()) { next.reset(); break; }
+                    if (wanted.pad >= 0 && wanted.pad != (int) i) continue;
+                    next->pads[i].bpm = catalog[bank].pads[i].bpm;
+                    decode (next->pads[i], paths[bank][i], formats, rate);
                 }
-                next->pads[i].bpm = catalog[(size_t) index].pads[i].bpm;
-                decode (next->pads[i], paths[(size_t) index][i], formats, rate);
             }
-            if (! next) continue;
+            if ((bank < paths.size() && ! next) || threadShouldExit() || wanted != selection()) continue;
+            const std::scoped_lock guard (ownership);
+            if (slot->current) slot->retired.push_back (std::move (slot->current));
+            slot->current = std::move (next);
+            slot->published.store (slot->current.get());
+            slot->last = wanted;
+            ++changes;
         }
-        if (threadShouldExit() || index != clamp ((int) selected->load())) continue;
-        const std::scoped_lock guard (ownership);
-        if (current)
-        {
-            for (auto& pad : catalog[(size_t) current->index].pads)
-                pad.loaded = false;
-            retired.push_back (std::move (current));
-        }
-        current = std::move (next);
-        if (current) describe (catalog[(size_t) index], *current, rate);
-        published.store (current.get());
-        last = index;
-        ++changes;
+        wait (10);
     }
 }
 
-const Sounds* Banks::acquire (int index)
+Banks::Selection Banks::acquire (const BuildControls& b)
 {
+    const auto sound = [this] (Slot& slot, SoundChoice choice) -> const Sample* {
+        const auto* bank = acquire (slot, choice);
+        return bank ? &bank->pads[(size_t) choice.pad] : nullptr;
+    };
+    return { acquire (browse, { b.bank, -1 }), sound (roll, b.rollSound), sound (hit, b.hitSound) };
+}
+
+const Sounds* Banks::acquire (Slot& slot, SoundChoice choice)
+{
+    const int index = clamp (choice.bank);
     if (index >= (int) paths.size())
     {
-        pinned.store (nullptr);
+        slot.pinned.store (nullptr);
         return &factory[(size_t) index - paths.size()];
     }
-    const auto* previous = pinned.load();
-    if (previous && previous->index == index) return previous;
-    const auto* bank = published.load();
-    pinned.store (bank);
+    const auto matches = [=] (const Sounds* s) { return s && s->index == index && s->pad == choice.pad; };
+    const auto* previous = slot.pinned.load();
+    if (matches (previous)) return previous;
+    const auto* bank = slot.published.load();
+    slot.pinned.store (bank);
     // A replacement between load and pin may already have been reclaimed.
     // Validate before dereferencing. A miss costs at most this chunk.
-    if (bank && bank == published.load() && bank->index == index) return bank;
-    pinned.store (nullptr);
+    if (bank == slot.published.load() && matches (bank)) return bank;
+    slot.pinned.store (nullptr);
     return nullptr;
 }
 
 void Banks::timerCallback()
 {
     const std::scoped_lock guard (ownership);
-    const auto* held = pinned.load();
-    std::erase_if (retired, [held] (const auto& old) { return old.get() != held; });
+    for (auto* slot : { &browse, &roll, &hit })
+    {
+        const auto* held = slot->pinned.load();
+        std::erase_if (slot->retired, [held] (const auto& old) { return old.get() != held; });
+    }
 }
 
 void Banks::synthesize()

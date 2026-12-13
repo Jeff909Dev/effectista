@@ -2,6 +2,7 @@
 // (paramValue, normalizeStepFx, diceStepFx, the presets) and a synthesized spectrogram. The UI runs
 // on it outside the plugin, in `npm run dev` and in `npm run shots`.
 
+import { autoAmount } from "@shared/build";
 import {
   BUILD_LENGTHS,
   DEFAULT_PRESET,
@@ -29,6 +30,7 @@ import { createMockAnalyser } from "./spectrum";
 export type MockOptions = {
   mode: Mode | "build";
   demoBanks: boolean;
+  autoBar: number | null;
   preset: string;
   /** The internal clock plays from the start. */
   play: boolean;
@@ -42,7 +44,7 @@ export type MockOptions = {
   ticks: boolean;
 };
 
-export const DEFAULT_MOCK: MockOptions = { mode: "single", demoBanks: false, preset: DEFAULT_PRESET, play: false, bpm: INTERNAL_BPM.default, bypass: false, dice: null, set: [], ticks: true };
+export const DEFAULT_MOCK: MockOptions = { mode: "single", demoBanks: false, autoBar: null, preset: DEFAULT_PRESET, play: false, bpm: INTERNAL_BPM.default, bypass: false, dice: null, set: [], ticks: true };
 
 /** "drive.amount:0.8,drive.a:-0.5": each pair a param.set; what does not parse is left out. */
 function parseSet(text: string | null): MockOptions["set"] {
@@ -57,15 +59,18 @@ function parseSet(text: string | null): MockOptions["set"] {
 /** ?mode=step&preset=LO-FI&play=1&bpm=128&bypass=1&dice=7&set=drive.amount:0.8,drive.a:-0.5 */
 export function mockOptionsFromSearch(search: string): MockOptions {
   const q = new URLSearchParams(search);
-  const mode = q.get("mode");
+  const auto = q.get("build") === "auto";
+  const bar = Number(q.get("bar"));
+  const mode = auto ? "build" : q.get("mode");
   const bpm = Number(q.get("bpm"));
   const dice = q.get("dice");
   return {
     ...DEFAULT_MOCK,
+    autoBar: auto ? Math.max(1, Number.isInteger(bar) ? bar : 1) : null,
     demoBanks: q.get("banks") === "demo",
     mode: mode === "build" ? mode : (MODES as readonly string[]).includes(mode ?? "") ? (mode as Mode) : "single",
     preset: q.get("preset") ?? DEFAULT_PRESET,
-    play: q.get("play") === "1",
+    play: auto || q.get("play") === "1",
     bpm: Number.isFinite(bpm) && bpm >= INTERNAL_BPM.min && bpm <= INTERNAL_BPM.max ? bpm : INTERNAL_BPM.default,
     bypass: q.get("bypass") === "1",
     dice: dice !== null && /^\d+$/.test(dice) ? Number(dice) : null,
@@ -97,8 +102,17 @@ const withPresetState = (state: EngineState): EngineState => ({
   preset: { name: state.preset.name, modified: !sameChain(state.single, resolvePreset(state.preset.name)) },
 });
 
+const nextBar = (ppq: number) => (Math.floor(ppq / 4 + 1e-9) + 1) * 4;
+const lengthBars = (state: EngineState) => Number(BUILD_LENGTHS[state.build.length]);
+
+function landed(state: EngineState): EngineState {
+  const b = state.build;
+  const dropped = !b.auto.running && b.amount >= 0.05;
+  return { ...state, build: { ...b, dropped, auto: { ...b.auto, running: false } } };
+}
+
 /** What the engine does with a command, as a pure step: the next state, or why it was rejected. */
-export function applyCommand(state: EngineState, cmd: Command): { state: EngineState } | { error: string } {
+export function applyCommand(state: EngineState, cmd: Command, ppq = 0): { state: EngineState } | { error: string } {
   switch (cmd.type) {
     case "ui.ready":
       return { state };
@@ -106,8 +120,16 @@ export function applyCommand(state: EngineState, cmd: Command): { state: EngineS
       const kept = keepParam(cmd.id, cmd.value);
       if (!kept.ok) return { error: kept.error };
       const next = withPresetState(withParam(state, kept.id, kept.value));
-      if (!next.build.on || (kept.id === "build.amount" && state.build.amount >= 0.05 && kept.value < 0.05)) next.build = { ...next.build, dropped: false };
-      if (next.build.on && next.build.drop && !state.build.drop && !state.transport.playing) next.build.dropped = true;
+      const b = next.build;
+      if (!b.on) next.build = { ...b, dropped: false, auto: { ...b.auto, running: false } };
+      else if (b.autoPressed && !state.build.autoPressed) {
+        const auto = b.auto.running
+          ? { ...b.auto, running: false }
+          : { running: true, startPpq: state.transport.playing ? nextBar(ppq) : ppq, bars: lengthBars(next) };
+        next.build = { ...b, dropped: false, auto };
+      } else if (b.drop && !state.build.drop && !state.transport.playing) {
+        return { state: landed(next) };
+      } else if (state.build.amount >= 0.05 && b.amount < 0.05) next.build = { ...b, dropped: false };
       return { state: next };
     }
     case "param.gesture":
@@ -145,10 +167,47 @@ export function createMockEngine(options: MockOptions = DEFAULT_MOCK): Engine {
   const emit = <E extends EngineEventName>(event: E, payload: EngineEventMap[E]) => listeners[event].forEach((fn) => fn(payload));
 
   let state = freshState();
-  if (options.demoBanks) state.build.banks = demoBanks(options.bpm);
+  if (options.demoBanks) state.build = freshBuild(demoBanks(options.bpm));
+  let ppq = 0;
+  let landing: number | null = null;
+  let release = 0;
+  let cancelled = 0;
+  const analyser = createMockAnalyser();
+  function land() {
+    landing = null;
+    release = 0;
+    state = landed(state);
+    analyser.land();
+  }
+
+  function accept(next: EngineState) {
+    const before = state.build;
+    state = next;
+    if (!state.transport.playing) ppq = 0;
+    const b = state.build;
+    if (!b.on) {
+      landing = null;
+      release = 0;
+      return;
+    }
+    if (b.autoPressed && !before.autoPressed) {
+      landing = null;
+      cancelled = autoAmount(before.auto, ppq);
+      release = before.auto.running ? 0.05 : 0;
+    }
+    if (b.drop && !before.drop && !before.dropped) {
+      if (state.transport.playing) landing = nextBar(ppq);
+      else {
+        release = 0;
+        analyser.land();
+      }
+    }
+    if (!state.transport.playing && landing !== null) land();
+  }
+
   const boot = (cmd: Command) => {
-    const r = applyCommand(state, cmd);
-    if ("state" in r) state = r.state;
+    const r = applyCommand(state, cmd, ppq);
+    if ("state" in r) accept(r.state);
   };
   boot({ type: "preset.load", name: options.preset });
   if (options.mode === "build") boot({ type: "param.set", id: "build.on", value: 1 });
@@ -159,43 +218,43 @@ export function createMockEngine(options: MockOptions = DEFAULT_MOCK): Engine {
   for (const { id, value } of options.set) boot({ type: "param.set", id: id as ParamId, value });
   if (options.dice !== null) boot({ type: "step.dice", seed: options.dice, density: 0.5, group: "drums" });
 
-  // The internal clock: stopped, it sits at ppq 0 (contract.ts § Transport).
-  let ppq = 0;
+  if (options.autoBar !== null && state.build.on) {
+    const bars = lengthBars(state);
+    ppq = 4 * (Math.min(options.autoBar, bars) - 1);
+    state.build.auto = { running: true, startPpq: 0, bars };
+  }
+
   let last = performance.now();
-  const analyser = createMockAnalyser();
-  const nextPhrase = () => {
-    const phrase = Number(BUILD_LENGTHS[state.build.length]) * 4;
-    return (Math.floor(ppq / phrase) + 1) * phrase;
-  };
-  let landing = state.build.on && state.build.drop && state.transport.playing ? nextPhrase() : null;
-  const land = () => {
-    landing = null;
-    state = { ...state, build: { ...state.build, dropped: true } };
-  };
-  const tick = () => {
-    const now = performance.now();
+  let lastFrame = last;
+  // Commands can arrive on the far side of a bar line between two frames.
+  function advance(now: number) {
     const { bpm, playing } = state.transport;
     const dt = (now - last) / 1000;
     ppq = playing ? ppq + (dt / 60) * bpm : 0;
     last = now;
-    if (landing !== null && ppq >= landing) {
+    release = Math.max(0, release - dt);
+    if ((landing !== null && ppq >= landing) || autoAmount(state.build.auto, ppq) >= 1) {
       land();
       emit("state", state);
     }
+  }
+  const tick = () => {
+    const now = performance.now();
+    advance(now);
+    const dt = (now - lastFrame) / 1000;
+    lastFrame = now;
+    const { bpm, playing } = state.transport;
     emit("transport", { ppq, bpm, playing, source: "internal" });
-    emit("spectrum", analyser.frame(state, ppq, playing, dt));
+    emit("spectrum", analyser.frame(state, ppq, playing, dt, cancelled * release / 0.05));
   };
   const timer = options.ticks ? setInterval(tick, 1000 / SPECTRUM_FPS) : null;
 
   async function send(cmd: Command): Promise<CommandResult> {
-    const r = applyCommand(state, cmd);
+    if (options.ticks) advance(performance.now());
+    const r = applyCommand(state, cmd, ppq);
     if ("error" in r) return { ok: false, error: r.error };
     const changed = r.state !== state || cmd.type === "ui.ready";
-    const arm = r.state.build.on && r.state.build.drop && !state.build.drop && !state.build.dropped;
-    state = r.state;
-    if (!state.build.on) landing = null;
-    if (arm) landing = nextPhrase();
-    if (!state.transport.playing && landing !== null) land();
+    accept(r.state);
     if (changed) {
       analyser.observe(state);
       emit("state", state);

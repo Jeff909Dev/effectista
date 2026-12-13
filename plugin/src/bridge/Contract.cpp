@@ -145,6 +145,10 @@ juce::var toVar (const ParamSpec& spec)
 juce::var toVar (const EngineView& v)
 {
     const auto& b = v.build;
+    const auto sound = [] (SoundChoice choice, const Pad& pad) {
+        return object ({ { "bank", choice.bank }, { "pad", choice.pad },
+                         { "name", juce::String (pad.name) }, { "loaded", pad.loaded } });
+    };
     juce::Array<juce::var> levers, pads, banks;
     for (size_t i = 0; i < b.leverOn.size(); ++i)
         levers.add (object ({ { "on", b.leverOn[i] }, { "type", b.leverType[i] } }));
@@ -164,6 +168,10 @@ juce::var toVar (const EngineView& v)
         { "mode", b.on ? "build" : kModeIds[(size_t) v.mode] },
         { "baseMode", kModeIds[(size_t) v.mode] },
         { "build", object ({ { "on", b.on }, { "amount", b.amount }, { "length", b.length }, { "drop", b.drop },
+                             { "autoPressed", b.autoPressed },
+                             { "auto", object ({ { "running", v.run.running }, { "startPpq", v.run.startPpq }, { "bars", v.run.bars } }) },
+                             { "rollSound", sound (b.rollSound, v.rollSound) },
+                             { "hitSound", sound (b.hitSound, v.hitSound) },
                              { "levers", levers }, { "pads", pads }, { "bank", b.bank }, { "roll", b.roll },
                              { "color", b.color }, { "colorType", b.colorType }, { "volume", b.volume },
                              { "dropped", v.dropped }, { "banks", banks }, { "bankIndex", std::min (b.bank, banks.size() - 1) } }) },

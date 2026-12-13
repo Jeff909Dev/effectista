@@ -131,8 +131,8 @@ namespace
 
     const bool macro = golden ("build-macro", [] (const juce::var& in) {
         const auto m = buildMacro ((double) in);
-        return object ({ { "filter", m.filter }, { "noise", m.noise }, { "roll", m.roll },
-                         { "cycles", m.cycles }, { "verb", m.verb }, { "pitch", m.pitch } });
+        return object ({ { "filter", m.filter }, { "noise", m.noise }, { "rate", m.rate },
+                         { "rollDb", m.rollDb }, { "verb", m.verb }, { "pitch", m.pitch } });
     });
 
     const bool params = golden ("params", [] (const juce::var&) {

@@ -22,8 +22,8 @@ TEST_CASE ("params: the APVTS has every parameter of the table, in host order, a
             continue;
         CHECK_EQ (p->getParameterID().toStdString(), spec.id);
         CHECK_EQ (p->getName (64).toStdString(), spec.name);
-        CHECK (i < 53 ? p->getVersionHint() == 1 : p->getVersionHint() > 1);
-        if (spec.id == "sampler.bank")
+        CHECK_EQ (p->getVersionHint(), i < 53 ? 1 : i < 72 ? 2 : 3);
+        if (spec.id.ends_with (".bank"))
             CHECK (dynamic_cast<juce::AudioParameterInt*> (p) != nullptr);
         CHECK_NEAR (p->getNormalisableRange().start, spec.min, 1e-6);
         CHECK_NEAR (p->getNormalisableRange().end, spec.max, 1e-6);
@@ -34,10 +34,10 @@ TEST_CASE ("params: the APVTS has every parameter of the table, in host order, a
     }
 }
 
-TEST_CASE ("params: 72 parameters, 4 global, 32 SINGLE, 17 STEP and 19 BUILD UPS; every id is unique")
+TEST_CASE ("params: 77 parameters, 4 global, 32 SINGLE, 17 STEP and 24 BUILD UPS; every id is unique")
 {
     const auto& specs = paramSpecs();
-    CHECK_EQ (specs.size(), (size_t) 72);
+    CHECK_EQ (specs.size(), (size_t) 77);
     std::set<std::string> ids;
     int single = 0, step = 0;
     for (const auto& s : specs)

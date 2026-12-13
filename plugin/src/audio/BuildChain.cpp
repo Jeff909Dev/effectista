@@ -8,6 +8,11 @@ void BuildMotion::prepare (double rate)
     last = {};
     remaining = leaving = 0;
     previousAmount = 0;
+    run = {};
+    autoDown = false;
+    automatic = 0;
+    cancelling = 0;
+    cancelLength = std::max (1, (int) std::round (rate * 0.050));
     fadeLength = std::max (1, (int) std::round (rate * 0.010));
     amount.prepare (rate, 0.020);
     for (auto& s : levers)
@@ -16,10 +21,13 @@ void BuildMotion::prepare (double rate)
 
 BuildFrame BuildMotion::next (const BuildControls& b, double ppq, bool playing)
 {
-    last.fireD = last.clearTails = false;
+    last.fireHit = last.clearTails = false;
     if (! b.on)
     {
-        armed = down = false;
+        armed = down = autoDown = false;
+        run = last.run = {};
+        automatic = 0;
+        cancelling = 0;
         if (++leaving > fadeLength)
         {
             started = false;
@@ -29,18 +37,52 @@ BuildFrame BuildMotion::next (const BuildControls& b, double ppq, bool playing)
         return last;
     }
     leaving = 0;
+    if (b.autoPressed && ! autoDown)
+    {
+        armed = false;
+        if (run.running)
+        {
+            run.running = false;
+            cancelFrom = automatic;
+            cancelling = cancelLength;
+        }
+        else
+        {
+            last.dropped = false;
+            cancelling = 0;
+            const double start = playing ? (double) (stepUnder (ppq, 4) + 1) * 4 : ppq;
+            run = { true, start, 4 << b.length };
+        }
+    }
+    autoDown = b.autoPressed;
+    if (run.running)
+    {
+        // The host and the chunk may reach the same beat a few ulps apart.
+        // Keep the shifter asleep on the exact 75% sample in either case.
+        const double elapsed = ppq - run.startPpq;
+        const double beat = std::round (elapsed);
+        const double position = std::abs (elapsed - beat) < 1e-9 ? beat : elapsed;
+        automatic = std::clamp (position / (4 * run.bars), 0.0, 1.0);
+    }
+    else if (cancelling > 0)
+        automatic = cancelFrom * --cancelling / cancelLength;
+
     if (! last.dropped && b.drop && ! down)
     {
-        const double phrase = 16 << b.length;
-        boundary = (double) (stepUnder (ppq, phrase) + 1) * phrase;
+        boundary = (double) (stepUnder (ppq, 4) + 1) * 4;
         armed = true;
     }
     down = b.drop;
-    if (armed && (! playing || ppq + 1e-9 >= boundary))
+    const bool finished = run.running && ppq + 1e-9 >= run.startPpq + 4 * run.bars;
+    if (finished || (armed && (! playing || ppq + 1e-9 >= boundary)))
     {
         if (! started) last = contributions (b);
         armed = false;
-        last.dropped = last.fireD = true;
+        last.fireHit = true;
+        last.dropped = ! run.running && b.amount >= 0.05;
+        run.running = false;
+        cancelling = 0;
+        automatic = 0;
         remaining = fadeLength;
     }
     else if (last.dropped && previousAmount >= 0.05 && b.amount < 0.05)
@@ -48,7 +90,7 @@ BuildFrame BuildMotion::next (const BuildControls& b, double ppq, bool playing)
     previousAmount = b.amount;
 
     // Fade the complete parallel path against dry, including both returns, but
-    // never the new pad. The last sample flushes all memory except the sampler.
+    // never the hit. The last sample flushes all memory except the sampler.
     if (remaining > 0)
     {
         last.wet = (float) --remaining / (float) fadeLength;
@@ -58,12 +100,14 @@ BuildFrame BuildMotion::next (const BuildControls& b, double ppq, bool playing)
             amount.snap (0);
             for (auto& s : levers) s.snap (0);
             last.macro = {};
+            last.gateDepth = 0;
             last.spiral = 0;
             last.spiralOn = false;
         }
     }
     else if (! last.dropped)
         last = contributions (b);
+    last.run = run;
     return last;
 }
 
@@ -84,18 +128,16 @@ BuildFrame BuildMotion::contributions (const BuildControls& b)
     };
     const float value = smooth (amount, (float) b.amount);
     // Compare settled controls in plain units so e.g. .7f never misses the .7 threshold.
-    auto m = buildMacro (amount.resting() ? b.amount : value);
+    auto m = buildMacro (std::max (automatic, amount.resting() ? b.amount : (double) value));
     for (size_t i = 0; i < levers.size(); ++i)
         smooth (levers[i], held[i] ? 1.0f : 0.0f);
     started = true;
     m.noise = std::max (m.noise, (double) levers[noise].value);
     m.filter = std::max (m.filter, (double) levers[filter].value);
     m.verb = std::max (m.verb, 0.6 * levers[verb].value);
-    if (held[roll] || levers[roll].value > m.roll)
-        m.cycles = 4;
-    m.roll = std::max (m.roll, (double) levers[roll].value);
+    const double rollPitch = m.pitch;
     m.pitch = std::max (m.pitch, 12.0 * levers[pitch].value);
-    return { m, levers[spiral].value, held[spiral] };
+    return { m, levers[spiral].value, held[spiral], levers[roll].value, rollPitch };
 }
 
 void BuildEcho::prepare (double rate)
@@ -169,12 +211,14 @@ void BuildChain::clearEffects()
     spiralBeats = 0;
 }
 
-Pair BuildChain::process (Pair dry, Pair shifted, const BuildFrame& frame, double ppq, double bps, Pair space)
+Pair BuildChain::process (Pair dry, Pair shifted, const BuildFrame& frame, double ppq, double bps, const Sampler::Output& samples)
 {
     if (frame.clearTails)
         clearEffects();
     const auto& m = frame.macro;
     Pair x = m.pitch > 0 ? shifted : dry;
+    for (size_t i = 0; i < 2; ++i)
+        x[i] += samples.roll[i];
     const auto warp = [this] (double hz) { return (float) std::tan (dsp::kPi * std::min (hz / rate, 0.49)); };
     if (m.filter > 0)
     {
@@ -188,8 +232,8 @@ Pair BuildChain::process (Pair dry, Pair shifted, const BuildFrame& frame, doubl
     else
         hp = {};
 
-    gate.target = (stepUnder (ppq, 0.5 / m.cycles) & 1) != 0 ? 1.0f : 0.0f;
-    const float gain = 1 - (float) m.roll * gate.next();
+    gate.target = (stepUnder (ppq, 0.125) & 1) != 0 ? 1.0f : 0.0f;
+    const float gain = 1 - frame.gateDepth * gate.next();
     float added = 0;
     if (m.noise > 0)
     {
@@ -206,7 +250,7 @@ Pair BuildChain::process (Pair dry, Pair shifted, const BuildFrame& frame, doubl
     for (size_t i = 0; i < 2; ++i)
     {
         x[i] = gain * x[i] + added;
-        send[i] = x[i] * (float) m.verb + space[i];
+        send[i] = x[i] * (float) m.verb + samples.space[i];
     }
     reverb.processStereo (&send[0], &send[1], 1);
     for (size_t i = 0; i < 2; ++i)

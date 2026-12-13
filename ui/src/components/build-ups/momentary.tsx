@@ -7,13 +7,15 @@ type MomentaryProps = {
   id: BuildParamId;
   value?: number;
   pressed: boolean;
+  latched?: boolean;
+  onPress?: () => void;
   title: string;
   className: string;
-  children: ReactNode;
+  children?: ReactNode;
 };
 
 /** Send both edges immediately, even when a press lasts less than a frame. */
-export function Momentary({ id, value = 1, pressed, title, className, children }: MomentaryProps) {
+export function Momentary({ id, value = 1, pressed, latched, onPress, title, className, children }: MomentaryProps) {
   const { send } = useEngine();
   const held = useRef<number | string | null>(null);
   const stop = useCallback(function stop() {
@@ -30,6 +32,11 @@ export function Momentary({ id, value = 1, pressed, title, className, children }
   };
   const press = (source: number | string) => {
     if (held.current !== null) return;
+    onPress?.();
+    if (latched) {
+      void send({ type: "param.set", id, value: Number(!pressed) });
+      return;
+    }
     held.current = source;
     window.addEventListener("blur", stop);
     void send({ type: "param.gesture", id, begin: true });
@@ -45,7 +52,7 @@ export function Momentary({ id, value = 1, pressed, title, className, children }
       aria-pressed={pressed}
       title={title}
       className={`build-button momentary ${className}`}
-      style={id === "build.drop" ? VARIANT_STYLE.primary : undefined}
+      style={id === "build.auto" ? VARIANT_STYLE.primary : id === "build.drop" ? VARIANT_STYLE.secondary : undefined}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();

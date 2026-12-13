@@ -49,6 +49,7 @@ struct ParamAtomics
     std::atomic<float>* output = nullptr;
     std::atomic<float>* bypass = nullptr;
     std::atomic<float> *buildOn {}, *amount {}, *length {}, *drop {}, *bank {}, *roll {}, *color {}, *colorType {}, *volume {};
+    std::atomic<float> *autoPressed {}, *rollBank {}, *rollPad {}, *hitBank {}, *hitPad {};
     std::array<std::atomic<float>*, 3> leverOn {}, leverType {};
     std::array<std::atomic<float>*, 4> pads {};
     BuildControls build() const;
@@ -70,8 +71,16 @@ public:
     ParamAtomics params;
     const bool standalone;
     Banks banks;
-    void setDropped (bool value)
+    void reportBuild (bool value, AutoRun run)
     {
+        if (run != reported)
+        {
+            reported = run;
+            startPpq.store (run.startPpq);
+            bars.store (run.bars);
+            running.store (run.running);
+            ++changes;
+        }
         if (dropped.load() != value)
         {
             dropped.store (value);
@@ -103,7 +112,10 @@ private:
     /** True when the step count, rate or painted cells changed. */
     bool setGrid (const StepFx& fx);
 
-    std::atomic<bool> dropped { false };
+    AutoRun reported; // audio thread only
+    std::atomic<bool> dropped { false }, running { false };
+    std::atomic<double> startPpq { 0 };
+    std::atomic<int> bars { 8 };
     mutable std::mutex lock;   // gridState, presetName: the message thread and a host's save
     StepFx gridState;
     std::string presetName = kDefaultPreset;

@@ -17,7 +17,8 @@ import {
 
 type Place =
   | { at: "mode" }
-  | { at: "build"; key: keyof Pick<BuildState, "on" | "amount" | "length" | "drop" | "bank" | "roll" | "color" | "colorType" | "volume"> }
+  | { at: "build"; key: keyof Pick<BuildState, "on" | "amount" | "length" | "drop" | "autoPressed" | "bank" | "roll" | "color" | "colorType" | "volume"> }
+  | { at: "sound"; key: "rollSound" | "hitSound"; field: "bank" | "pad" }
   | { at: "lever"; index: number; field: "on" | "type" }
   | { at: "pad"; index: number }
   | { at: "global"; key: "mix" | "output" | "bypass" }
@@ -30,6 +31,9 @@ export function placeOf(id: string): Place | null {
   if (id === "mix" || id === "output" || id === "bypass") return { at: "global", key: id };
   const parts = id.split(".");
   if ((parts[0] === "build" || parts[0] === "sampler") && PARAM_BY_ID.has(id)) {
+    if (id === "build.auto") return { at: "build", key: "autoPressed" };
+    if (parts[0] === "build" && (parts[1] === "roll" || parts[1] === "hit"))
+      return { at: "sound", key: `${parts[1]}Sound`, field: parts[2] as "bank" | "pad" };
     if (parts[1] === "pad") return { at: "pad", index: PAD_IDS.findIndex((k) => k === parts[2]) };
     if (parts.length === 3) return { at: "lever", index: Number(parts[1]?.at(-1)) - 1, field: parts[2] as "on" | "type" };
     return { at: "build", key: parts[1] } as Place;
@@ -56,6 +60,8 @@ export function paramOf(state: EngineState, id: ParamId): number {
       return MODES.indexOf(state.baseMode);
     case "build":
       return Number(state.build[place.key]);
+    case "sound":
+      return state.build[place.key][place.field];
     case "lever":
       return Number(state.build.levers[place.index]?.[place.field]);
     case "pad":
@@ -86,6 +92,11 @@ export function withParam(state: EngineState, id: ParamId, value: number): Engin
       const build = { ...state.build, [place.key]: typeof state.build[place.key] === "boolean" ? value >= 0.5 : value };
       build.bankIndex = Math.min(build.bank, Math.max(0, build.banks.length - 1));
       return { ...state, build, mode: build.on ? "build" : state.baseMode };
+    }
+    case "sound": {
+      const sound = { ...state.build[place.key], [place.field]: value };
+      const pad = state.build.banks[Math.min(sound.bank, state.build.banks.length - 1)]!.pads[sound.pad]!;
+      return { ...state, build: { ...state.build, [place.key]: { ...sound, name: pad.name, loaded: pad.loaded } } };
     }
     case "lever": {
       const levers = state.build.levers.map((l, i) => i === place.index ? { ...l, [place.field]: place.field === "on" ? value >= 0.5 : value } : l);

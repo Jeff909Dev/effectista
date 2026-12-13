@@ -8,9 +8,33 @@
       "expected": {
         "filter": 0,
         "noise": 0,
-        "roll": 0,
-        "cycles": 1,
+        "rate": 0,
+        "rollDb": -18,
         "verb": 0.0,
+        "pitch": 0
+      }
+    },
+    {
+      "name": "BUILD 0.01",
+      "input": 0.01,
+      "expected": {
+        "filter": 0.01,
+        "noise": 0,
+        "rate": 0,
+        "rollDb": -17.82,
+        "verb": 6e-05,
+        "pitch": 0
+      }
+    },
+    {
+      "name": "BUILD 0.02",
+      "input": 0.02,
+      "expected": {
+        "filter": 0.02,
+        "noise": 0,
+        "rate": 1,
+        "rollDb": -17.64,
+        "verb": 0.00024,
         "pitch": 0
       }
     },
@@ -20,8 +44,8 @@
       "expected": {
         "filter": 0.25,
         "noise": 0,
-        "roll": 0,
-        "cycles": 1,
+        "rate": 1,
+        "rollDb": -13.5,
         "verb": 0.0375,
         "pitch": 0
       }
@@ -32,8 +56,8 @@
       "expected": {
         "filter": 0.5,
         "noise": 0.3333333333333333,
-        "roll": 0,
-        "cycles": 1,
+        "rate": 2,
+        "rollDb": -9.0,
         "verb": 0.15,
         "pitch": 0
       }
@@ -44,8 +68,8 @@
       "expected": {
         "filter": 0.6,
         "noise": 0.4666666666666666,
-        "roll": 0.19999999999999996,
-        "cycles": 1,
+        "rate": 2,
+        "rollDb": -7.2,
         "verb": 0.216,
         "pitch": 0
       }
@@ -56,8 +80,8 @@
       "expected": {
         "filter": 0.7,
         "noise": 0.6,
-        "roll": 0.3999999999999999,
-        "cycles": 2,
+        "rate": 2,
+        "rollDb": -5.4,
         "verb": 0.294,
         "pitch": 0
       }
@@ -68,8 +92,8 @@
       "expected": {
         "filter": 0.75,
         "noise": 0.6666666666666666,
-        "roll": 0.5,
-        "cycles": 2,
+        "rate": 4,
+        "rollDb": -4.5,
         "verb": 0.33749999999999997,
         "pitch": 0
       }
@@ -80,8 +104,8 @@
       "expected": {
         "filter": 0.85,
         "noise": 0.7999999999999999,
-        "roll": 0.7,
-        "cycles": 4,
+        "rate": 4,
+        "rollDb": -2.7,
         "verb": 0.4335,
         "pitch": 1.919999999999999
       }
@@ -92,8 +116,8 @@
       "expected": {
         "filter": 0.9,
         "noise": 0.8666666666666667,
-        "roll": 0.8,
-        "cycles": 4,
+        "rate": 8,
+        "rollDb": -1.8,
         "verb": 0.48600000000000004,
         "pitch": 4.320000000000001
       }
@@ -104,8 +128,8 @@
       "expected": {
         "filter": 0.95,
         "noise": 0.9333333333333332,
-        "roll": 0.8999999999999999,
-        "cycles": 8,
+        "rate": 8,
+        "rollDb": -0.9,
         "verb": 0.5415,
         "pitch": 7.679999999999996
       }
@@ -116,8 +140,8 @@
       "expected": {
         "filter": 1,
         "noise": 1.0,
-        "roll": 1,
-        "cycles": 8,
+        "rate": 8,
+        "rollDb": 0,
         "verb": 0.6,
         "pitch": 12
       }

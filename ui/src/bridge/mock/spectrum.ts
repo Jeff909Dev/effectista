@@ -24,7 +24,7 @@ import {
 } from "@shared/contract";
 import { spectrumDb, spectrumEdges } from "@shared/spectrum";
 import { patternBeats, stepAt } from "@shared/step-fx";
-import { buildMacro } from "@shared/build";
+import { autoAmount, buildMacro } from "@shared/build";
 import { filterCutoffHz } from "../../domain/single-fx";
 
 const EDGES = spectrumEdges();
@@ -331,16 +331,17 @@ function step(loop: Stereo, state: EngineState, ppq: number, playing: boolean, d
  * so a pad pressed and released between two ticks still makes a mark on the picture. */
 function createPadVoices() {
   const age = PAD_IDS.map(() => Infinity);
+  let hitAge = Infinity;
   let previous: EngineState["build"] | undefined;
 
   function observe({ build, mode, global }: EngineState) {
     const active = mode === "build" && !global.bypass;
+    if (!active) hitAge = Infinity;
     if (!active || previous?.bankIndex !== build.bankIndex) age.fill(Infinity);
     if (active) {
       build.pads.forEach((down, i) => {
         if (down && !previous?.pads[i]) age[i] = 0;
       });
-      if (previous && !previous.dropped && build.dropped) age[3] = 0;
     }
     previous = build;
   }
@@ -355,16 +356,26 @@ function createPadVoices() {
       for (let k = 0; k < SPECTRUM_BANDS; k++) wet.mid[k]! += power * bump(CENTRES[k]!, centre, 1);
       age[i] = elapsed + dt;
     }
+    const hit = build.hitSound;
+    if (hit.loaded && hitAge < 0.5) {
+      const power = 0.008 * fromDb(build.volume) * Math.exp(-14 * hitAge);
+      for (let k = 0; k < SPECTRUM_BANDS; k++) wet.mid[k]! += power * bump(CENTRES[k]!, 900 * 2 ** hit.pad, 1);
+      hitAge += dt;
+    }
     return wet;
   }
-  return { observe, mix };
+  return { observe, mix, land: () => { hitAge = 0; } };
 }
 
 type BuildMemory = { spiral: History; start: number | null; tail: Bands };
 
-function buildSpectrum(loop: Stereo, { build }: EngineState, ppq: number, dt: number, mem: BuildMemory, frame: number): Stereo {
-  const m = buildMacro(build.dropped ? 0 : build.amount);
+function buildSpectrum(loop: Stereo, { build, transport }: EngineState, ppq: number, dt: number, mem: BuildMemory, frame: number, playing: boolean, release: number): Stereo {
+  const m = buildMacro(build.dropped ? 0 : Math.max(build.amount, autoAmount(build.auto, ppq), release));
+  const rollHz = 900 * 2 ** (build.rollSound.pad + m.pitch / 12);
+  const age = m.rate ? wrap(ppq * m.rate, 1) * 60 / (m.rate * transport.bpm) : Infinity;
+  const roll = playing && build.rollSound.loaded ? 0.008 * fromDb(build.volume + m.rollDb) * Math.exp(-40 * age) : 0;
   let spiral = false;
+  let gating = false;
   if (build.dropped) {
     mem.spiral.length = 0;
     mem.tail.fill(0);
@@ -376,18 +387,19 @@ function buildSpectrum(loop: Stereo, { build }: EngineState, ppq: number, dt: nu
         case "FILTER UP": m.filter = 1; break;
         case "SPIRAL UP": spiral = true; break;
         case "REVERB UP": m.verb = 0.6; break;
-        case "ROLL UP": m.roll = 1; m.cycles = 4; break;
+        case "ROLL UP": gating = true; break;
         case "PITCH UP": m.pitch = 12; break;
       }
     }
   }
-  const gate = wrap(ppq * m.cycles, 1) >= 0.5 ? 1 - m.roll : 1;
-  const process = (p: Bands) => {
-    const pitched = m.pitch ? shifted(p, (m.pitch / 12) * BANDS_PER_OCTAVE) : p;
+  const gate = gating && wrap(ppq * 4, 1) >= 0.5 ? 0 : 1;
+  const process = (p: Bands, addRoll = false) => {
+    let pitched = m.pitch ? shifted(p, (m.pitch / 12) * BANDS_PER_OCTAVE) : p;
+    if (addRoll && roll) pitched = pitched.map((x, k) => x + roll * bump(CENTRES[k]!, rollHz, 1));
     const hp = m.filter ? filtered(pitched, 20 * 100 ** m.filter, true, 0) : pitched;
     return hp.map((x) => x * gate ** 2);
   };
-  const mid = process(loop.mid);
+  const mid = process(loop.mid, true);
   const side = process(loop.side);
   // One noise source shared by L and R. Spread its power across the passband.
   if (m.noise) {
@@ -433,8 +445,9 @@ function sideOf({ mid, side }: Stereo, attack: number): SpectrumSide {
 
 export type MockAnalyser = {
   observe(state: EngineState): void;
+  land(): void;
   /** The frame at `ppq`, `dt` seconds after the last one. */
-  frame(state: EngineState, ppq: number, playing: boolean, dt: number): SpectrumFrame;
+  frame(state: EngineState, ppq: number, playing: boolean, dt: number, release?: number): SpectrumFrame;
 };
 
 export function createMockAnalyser(): MockAnalyser {
@@ -446,7 +459,13 @@ export function createMockAnalyser(): MockAnalyser {
   let n = 0;
   return {
     observe: pads.observe,
-    frame(state, ppq, playing, dt) {
+    land() {
+      pads.land();
+      buildMemory.spiral.length = 0;
+      buildMemory.start = null;
+      buildMemory.tail.fill(0);
+    },
+    frame(state, ppq, playing, dt, release = 0) {
       pads.observe(state);
       if (state.global.bypass || state.mode !== "build") {
         buildMemory.spiral.length = 0;
@@ -470,7 +489,7 @@ export function createMockAnalyser(): MockAnalyser {
         : state.mode === "single"
           ? single(loop, state, ppq, dt, singleMemory)
           : state.mode === "build"
-            ? pads.mix(buildSpectrum(loop, state, ppq, dt, buildMemory, n), state, dt)
+            ? pads.mix(buildSpectrum(loop, state, ppq, dt, buildMemory, n, playing, release), state, dt)
             : step(loop, state, ppq, playing, dt, history, stepMemory);
       const gain = state.global.bypass ? 1 : fromDb(state.global.output);
       const mix = state.global.bypass ? 1 : state.global.mix;

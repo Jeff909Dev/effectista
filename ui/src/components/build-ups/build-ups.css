@@ -1,30 +1,70 @@
-/* Keep 80 px for the plot plus its 4 px gap and 24 px strip at the minimum.
-   Grow the controls in whole 4 px steps as height becomes available. */
+/* Keep the four timed stages aligned with the head. It reaches DROP at 100%. */
+main[data-mode=build] {
+  --hit-width: 144px;
+  --map-gap: 2px;
+}
+
+.build-map {
+  grid-area: 2 / 2;
+  display: grid;
+  grid-template-columns: 4fr 2fr 1fr 1fr var(--hit-width);
+  gap: var(--map-gap);
+  font: 10px/16px var(--font-mono);
+  text-align: center;
+  color: var(--muted);
+}
+
+.build-hit {
+  background: var(--foreground);
+  color: var(--background);
+  border-radius: var(--stp-radius-sm);
+  font-weight: 600;
+}
+
+/* The picture draws its own write head while a run sweeps it, so this one marks the map only. */
+.build-track {
+  position: relative;
+  pointer-events: none;
+  grid-area: 2 / 2 / 3 / 3;
+  margin-right: calc(var(--hit-width) + var(--map-gap));
+}
+
+.build-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+/* At 424 px: 108 for the picture and strip, 16 for the map, two 4 px gaps,
+   184 for the controls. Both larger heights keep the fader on the 4 px grid. */
 .build-panels {
-  --pad-height: 48px;
-  --lever-height: 56px;
-  --drop-height: 40px;
+  --lever-height: 52px;
   display: grid;
   grid-column: 1 / -1;
-  grid-row: 2;
-  grid-template-columns: clamp(392px, 25vw + 164px, 408px) clamp(212px, 50vw - 248px, 240px) 1fr;
+  grid-row: 3;
+  grid-template-columns: clamp(392px, 25vw + 164px, 408px) clamp(224px, 43.75vw - 175px, 252px) 1fr;
   gap: 8px;
-  height: 200px;
+  height: 184px;
   font-size: 10px;
   line-height: 12px;
 }
 
 @media (min-height: 436px) {
   .build-panels {
-    height: 212px;
-    --pad-height: 52px;
-    --lever-height: 60px;
-    --drop-height: 44px;
+    height: 192px;
+    --lever-height: 56px;
   }
 }
 
 @media (min-height: 448px) {
-  .build-panels { height: 220px; }
+  .build-panels {
+    height: 200px;
+    --lever-height: 60px;
+  }
+
+  .build-controls { gap: 8px; }
 }
 
 .build-panels section {
@@ -58,30 +98,44 @@
 }
 
 .build-button:hover { color: var(--foreground); }
-.build-button:focus-visible {
+.build-button:focus-visible, .sound-radio:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
+.sound-radio {
+  display: grid;
+  place-items: center;
+  height: 20px;
+  cursor: pointer;
+}
+
+.sound-radio::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+
+.sound-radio:hover::before { box-shadow: inset 0 0 0 1px var(--foreground); }
+.sound-radio[aria-checked=true]::before {
+  background: var(--foreground);
+  box-shadow: inset 0 0 0 3px var(--display), 0 0 0 1px var(--foreground);
+}
+
 .momentary { touch-action: none; }
-.momentary[aria-pressed=true], .momentary:active {
+.hold[aria-pressed=true], .momentary:not(.lever):is([aria-pressed=true], :active) {
   color: white;
   background: var(--dfx-on-grad);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 0 0 1px rgba(255,255,255,.55);
 }
 
-.trigger-pad {
-  display: flex;
-  padding: 6px;
-  height: var(--pad-height);
-  border-radius: var(--stp-radius-lg);
-  font-size: 12px;
-}
-
 .lever {
   position: relative;
   height: var(--lever-height);
-  width: 48px;
+  width: 44px;
   background: var(--display);
   box-shadow: var(--stp-relief-down);
 }
@@ -101,11 +155,20 @@
   box-shadow: 0 0 10px rgba(255,255,255,.45);
 }
 
-.drop {
-  height: var(--drop-height);
-  letter-spacing: .2em;
-  font-size: 14px;
+.start-build {
+  height: 40px;
+  letter-spacing: .12em;
+  font-size: 12px;
   font-weight: 800;
 }
 
-.drop[aria-pressed=true], .drop:active { filter: brightness(.86); }
+.drop {
+  height: 32px;
+  letter-spacing: .14em;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.start-build:is([aria-pressed=true], :active), .drop:is([aria-pressed=true], :active) {
+  filter: brightness(.9);
+}

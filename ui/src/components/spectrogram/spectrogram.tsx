@@ -63,14 +63,30 @@ function resizeKeeping(canvas: HTMLCanvasElement, size: DeviceSize) {
   if (had && size.width > 0 && size.height > 0) ctx.drawImage(had, 0, 0, size.width, size.height);
 }
 
-/** The pattern's step edges over the picture while it sweeps (a beat's a shade darker), and the write head. */
-function drawHead(ctx: CanvasRenderingContext2D, size: DeviceSize, pattern: Pattern | null, x: number | null) {
+/** BUILD UPS's run: one pass from its first bar to the drop. */
+type Run = { startPpq: number; bars: number };
+/** A run sweeps the picture's columns over the build map's timed stages only: the map keeps its last
+ * `--hit-width` plus `--map-gap` (build-ups.css, on main[data-mode=build]) for the DROP label. */
+type ShownRun = Run & { width: number };
+function runWidth(box: HTMLElement | null, size: DeviceSize): number {
+  if (!box) return size.width;
+  const css = getComputedStyle(box);
+  const reserve = (parseFloat(css.getPropertyValue("--hit-width")) || 0) + (parseFloat(css.getPropertyValue("--map-gap")) || 0);
+  return Math.max(1, Math.round(size.width - reserve * size.dpr));
+}
+/** Where a run's write head is: 0 at its first bar, just short of 1 at the drop. */
+const runPhase = (ppq: number, run: Run) => Math.min(Math.max((ppq - run.startPpq) / (run.bars * 4), 0), 0.999999);
+
+/** The step edges (STEP's pattern) or bar edges (a BUILD UPS run) over the picture while it sweeps, and the write head. */
+function drawHead(ctx: CanvasRenderingContext2D, size: DeviceSize, pattern: Pattern | null, run: ShownRun | null, x: number | null) {
   ctx.clearRect(0, 0, size.width, size.height);
-  if (!pattern || x === null) return;
-  const perBeat = Math.round(1 / STEP_RATE_BEATS[pattern.rate]);
-  for (let s = 1; s < pattern.steps; s++) {
+  if ((!pattern && !run) || x === null) return;
+  const edges = run ? run.bars : pattern!.steps;
+  const span = run ? run.width : size.width;
+  const perBeat = run ? 1 : Math.round(1 / STEP_RATE_BEATS[pattern!.rate]);
+  for (let s = 1; s < edges; s++) {
     ctx.fillStyle = s % perBeat === 0 ? "rgba(10,10,12,0.8)" : "rgba(10,10,12,0.4)";
-    ctx.fillRect(Math.round((s * size.width) / pattern.steps), 0, 1, size.height);
+    ctx.fillRect(Math.round((s * span) / edges), 0, 1, size.height);
   }
   ctx.fillStyle = PLAYHEAD;
   ctx.fillRect(Math.min(x, size.width - Math.max(1, Math.round(size.dpr))), 0, Math.max(1, Math.round(size.dpr)), size.height);
@@ -81,6 +97,8 @@ const isQuiet = (frame: SpectrumFrame) => frame.input.rms === 0 || frame.input.b
 type SpectrumViewProps = {
   /** STEP's pattern: while the transport plays the picture sweeps over it, each step's sound above its column. Null in SINGLE: the picture scrolls. */
   pattern: Pattern | null;
+  /** A BUILD UPS run while it goes: the picture sweeps once across its bars, each stage's sound above its part of the build map. */
+  run?: Run | null;
   standalone: boolean;
   className?: string;
 };
@@ -92,7 +110,7 @@ type SpectrumViewProps = {
  * transport plays, it sweeps across the pattern so each step's effect lands above its grid column.
  * Frames come straight from the spectrum feed, never through React state.
  */
-export function SpectrumView({ pattern, standalone, className = "" }: SpectrumViewProps) {
+export function SpectrumView({ pattern, run = null, standalone, className = "" }: SpectrumViewProps) {
   const { spectrum, clock } = useEngine();
   const specBox = useRef<HTMLDivElement>(null);
   const stripBox = useRef<HTMLDivElement>(null);
@@ -106,14 +124,19 @@ export function SpectrumView({ pattern, standalone, className = "" }: SpectrumVi
   const quietShown = useRef(true);
   const painter = useRef<Painter | null>(null);
   const patternRef = useRef(pattern);
+  const runRef = useRef<ShownRun | null>(null);
 
   // The latest pattern for the frame handler, and the strip's beat lines for the sweep.
   const steps = pattern?.steps;
   const rate = pattern?.rate;
+  const runStart = run?.startPpq;
+  const runBars = run?.bars;
   useEffect(() => {
     patternRef.current = steps && rate ? { steps, rate } : null;
-    if (spec) painter.current?.setGrid(steps && rate ? beatLines(patternBeats({ steps, rate }), spec.width) : []);
-  }, [steps, rate, spec]);
+    runRef.current = runStart !== undefined && runBars && spec ? { startPpq: runStart, bars: runBars, width: runWidth(specBox.current, spec) } : null;
+    const r = runRef.current;
+    if (spec) painter.current?.setGrid(r ? beatLines(r.bars * 4, r.width) : steps && rate ? beatLines(patternBeats({ steps, rate }), spec.width) : []);
+  }, [steps, rate, runStart, runBars, spec]);
 
   useEffect(() => {
     const [specEl, stripEl, headEl] = [specCanvas.current, stripCanvas.current, headCanvas.current];
@@ -126,7 +149,8 @@ export function SpectrumView({ pattern, standalone, className = "" }: SpectrumVi
     if (!specCtx || !stripCtx || !headCtx) return;
     const p = createPainter(specCtx, stripCtx, COMPARE);
     const shown = patternRef.current;
-    p.setGrid(shown ? beatLines(patternBeats(shown), spec.width) : []);
+    const shownRun = runRef.current;
+    p.setGrid(shownRun ? beatLines(shownRun.bars * 4, shownRun.width) : shown ? beatLines(patternBeats(shown), spec.width) : []);
     painter.current = p;
     let lastPpq: number | null = null;
     let headAt: number | null = null;
@@ -135,8 +159,11 @@ export function SpectrumView({ pattern, standalone, className = "" }: SpectrumVi
       const { playing, perMs } = clock.sync;
       const ppq = frame.ppq ?? clock.at(now) - HALF_WINDOW_MS * perMs;
       const pat = patternRef.current;
+      const r = runRef.current;
       let advance: Advance;
-      if (pat && playing) {
+      if (r && playing) {
+        advance = { kind: "sweep", x: sweepX(runPhase(ppq, r), r.width) };
+      } else if (pat && playing) {
         advance = { kind: "sweep", x: sweepX(spanPhase(ppq, patternBeats(pat)), spec.width) };
       } else {
         const crossed = playing && lastPpq !== null && Math.floor(ppq) > Math.floor(lastPpq);
@@ -145,7 +172,7 @@ export function SpectrumView({ pattern, standalone, className = "" }: SpectrumVi
       lastPpq = ppq;
       p.frame(frame, advance);
       const head = advance.kind === "sweep" ? advance.x : null;
-      if (head !== headAt) drawHead(headCtx, spec, pat, head);
+      if (head !== headAt) drawHead(headCtx, spec, pat, r, head);
       headAt = head;
       // The hint goes with the first frame of sound and comes back after QUIET_FRAMES of silence.
       quietFrames = isQuiet(frame) ? quietFrames + 1 : 0;

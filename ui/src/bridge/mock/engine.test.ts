@@ -270,7 +270,7 @@ describe("BUILD UPS", () => {
     }
   });
 
-  it("answers all 19 controls, keeps the underlying mode and clamps only the playing bank", () => {
+  it("answers all 24 controls, keeps the underlying mode and clamps only the playing bank", () => {
     let s = freshState();
     for (const spec of PARAMS.slice(53)) {
       const value = spec.type === "bool" ? 1 : spec.type === "choice" ? spec.choices.length - 1 : spec.max;
@@ -298,7 +298,7 @@ describe("BUILD UPS", () => {
     expect(state.build.banks[10]?.pads.map((p) => p.name)).toEqual(["GRAVITY RISER", "PHASE RISER", "48-BAR UPLIFT", "RISER LOOP"]);
   });
 
-  it("lands DROP immediately when stopped, or at the next phrase, and resets below .05", async () => {
+  it("lands DROP immediately when stopped, or at the next bar, and resets below .05", async () => {
     vi.useFakeTimers();
     try {
       for (const play of [false, true]) {
@@ -310,7 +310,7 @@ describe("BUILD UPS", () => {
         await change("build.amount", 0.6);
         await change("build.drop", 1);
         await change("build.drop", 0);
-        vi.advanceTimersByTime(15900);
+        vi.advanceTimersByTime(1900);
         expect(s.build.dropped).toBe(!play);
         vi.advanceTimersByTime(200);
         expect(s.build.dropped).toBe(true);
@@ -339,14 +339,118 @@ it("arms a URL DROP on the playing clock and lands it when playback stops", asyn
   engine.dispose();
 });
 
-it("re-arms DROP only on crossing below the threshold", () => {
+it("latches a stopped manual DROP only at or above the threshold", () => {
   let s = freshState();
   const change = (id: ParamId, value: number) => { s = ok(s, { type: "param.set", id, value }); };
   change("build.on", 1);
   change("build.drop", 1);
   change("build.amount", 0.01);
-  expect(s.build.dropped).toBe(true);
+  expect(s.build.dropped).toBe(false);
+  change("build.drop", 0);
   change("build.amount", 0.05);
+  change("build.drop", 1);
+  expect(s.build.dropped).toBe(true);
   change("build.amount", 0);
   expect(s.build.dropped).toBe(false);
+});
+
+describe("automatic build", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("counts from bar 6 of 8 on the shot clock, with independent sound names and a free fader", async () => {
+    vi.useFakeTimers();
+    const engine = createMockEngine(mockOptionsFromSearch("?build=auto&bar=6&bpm=120&set=build.roll.bank:1,build.roll.pad:2,build.hit.pad:1"));
+    let state = freshState();
+    let ppq = 0;
+    engine.on("state", (next) => { state = next; });
+    engine.on("transport", (tick) => { ppq = tick.ppq; });
+    try {
+      await engine.send({ type: "ui.ready" });
+      expect(state.mode).toBe("build");
+      expect(state.build.rollSound).toEqual({ bank: 1, pad: 2, name: "SUB BOOM", loaded: true });
+      expect(state.build.hitSound).toEqual({ bank: 0, pad: 1, name: "SNARE", loaded: true });
+      vi.advanceTimersByTime(100);
+      expect(state.build.auto).toMatchObject({ running: true, bars: 8 });
+      expect(Math.floor((ppq - state.build.auto.startPpq) / 4) + 1).toBe(6);
+      expect(state.build.amount).toBe(0);
+      vi.advanceTimersByTime(5800);
+      expect(state.build.auto.running).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(state.build.auto.running).toBe(false);
+      expect(state.build.dropped).toBe(false);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it("arms on an edge, cancels, restarts and drops at the next bar without a latch", async () => {
+    vi.useFakeTimers();
+    const engine = createMockEngine({ ...DEFAULT_MOCK, mode: "build", play: true, bpm: 120 });
+    let state = freshState();
+    engine.on("state", (s) => { state = s; });
+    const setParam = (id: ParamId, value: number) => engine.send({ type: "param.set", id, value });
+    try {
+      vi.advanceTimersByTime(300);
+      await setParam("build.length", 0);
+      await setParam("build.auto", 1);
+      await setParam("build.auto", 1);
+      expect(state.build.auto).toEqual({ running: true, startPpq: 4, bars: 4 });
+      await setParam("build.auto", 0);
+      vi.advanceTimersByTime(3000);
+      await setParam("build.auto", 1);
+      expect(state.build.auto.running).toBe(false);
+      await setParam("build.auto", 0);
+      await setParam("build.auto", 1);
+      expect(state.build.auto.startPpq).toBe(8);
+      vi.advanceTimersByTime(1200);
+      await setParam("build.amount", 0.6);
+      await setParam("build.drop", 1);
+      expect(state.build.auto.running).toBe(true);
+      vi.advanceTimersByTime(1600);
+      expect(state.build.auto.running).toBe(false);
+      expect(state.build.dropped).toBe(false);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it("draws increasingly loud roll attacks from auto progress on all four grids", () => {
+    const s = set(freshState(), { "build.on": 1 });
+    s.build.auto = { running: true, startPpq: 0, bars: 8 };
+    // Two identical frames except for the loaded roll isolate the power of each attack.
+    const empty = { ...s, build: { ...s.build, rollSound: { ...s.build.rollSound, loaded: false } } };
+    const delta = (ppq: number) => {
+      const power = (state: EngineState) => createMockAnalyser().frame(state, ppq, true, 1 / 30).output.rms ** 2;
+      return power(s) - power(empty);
+    };
+    let previous = 0;
+    for (const [beat, period] of [[10, 1], [20, 0.5], [25, 0.25], [30, 0.125]] as const) {
+      const attack = delta(beat);
+      expect(attack).toBeGreaterThan(previous);
+      expect(delta(beat + period / 2)).toBeLessThan(attack);
+      expect(delta(beat + period)).toBeGreaterThan(attack * 0.9);
+      previous = attack;
+    }
+  });
+});
+
+it("quantizes from the command time even when the last 30 Hz frame is still in the previous bar", async () => {
+  vi.useFakeTimers();
+  const engine = createMockEngine({ ...DEFAULT_MOCK, mode: "build", play: true, bpm: 120 });
+  let state = freshState();
+  engine.on("state", (next) => { state = next; });
+  try {
+    vi.advanceTimersByTime(2001);
+    await engine.send({ type: "param.set", id: "build.auto", value: 1 });
+    expect(state.build.auto.startPpq).toBe(8);
+    await engine.send({ type: "param.set", id: "build.auto", value: 0 });
+    await engine.send({ type: "param.set", id: "build.auto", value: 1 });
+    await engine.send({ type: "transport.setPlaying", playing: false });
+    await engine.send({ type: "param.set", id: "build.auto", value: 0 });
+    await engine.send({ type: "param.set", id: "build.auto", value: 1 });
+    expect(state.build.auto).toEqual({ running: true, startPpq: 0, bars: 8 });
+  } finally {
+    engine.dispose();
+    vi.useRealTimers();
+  }
 });

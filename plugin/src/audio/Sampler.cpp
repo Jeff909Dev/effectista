@@ -25,6 +25,8 @@ void Sampler::reset()
     started = false;
     roll = 0;
     voices = {};
+    rollVoice = hitVoice = {};
+    advancing = false;
     filters = {};
     echo.reset();
 }
@@ -46,8 +48,31 @@ Pair Sampler::Head::read (const Sample& sample, double speed, double decayRate)
     return { gain * (a[0] + fraction * (b[0] - a[0])), gain * (a[1] + fraction * (b[1] - a[1])) };
 }
 
-Pair Sampler::process (const BuildControls& b, const Sounds* sounds, double ppq, double bps, bool playing, bool fireD, Pair& space)
+void Sampler::Voice::trigger (int fadeSamples)
 {
+    previous = current;
+    remaining = current.active ? fadeSamples : 0;
+    current = { 0, 0, true };
+}
+
+Pair Sampler::Voice::read (const Sample& sample, double speed, double decayRate, int fadeSamples)
+{
+    auto x = current.read (sample, speed, decayRate);
+    if (remaining > 0)
+    {
+        const auto old = previous.read (sample, speed, decayRate);
+        const float weight = (float) remaining-- / (float) fadeSamples;
+        for (size_t j = 0; j < 2; ++j)
+            x[j] += weight * old[j];
+    }
+    return x;
+}
+
+Sampler::Output Sampler::process (const BuildControls& b, Banks::Selection selection, double ppq, double bps,
+                                  bool playing, const BuildFrame& frame)
+{
+    Output out;
+    const auto* sounds = selection.bank;
     const int index = sounds ? sounds->index : -1;
     if (bank != index)
     {
@@ -69,15 +94,12 @@ Pair Sampler::process (const BuildControls& b, const Sounds* sounds, double ppq,
     const float gain = (float) std::pow (10.0, volume.next() / 20.0);
     const auto trigger = [&] (size_t i) {
         if (! sounds) return;
-        auto& voice = voices[i];
-        voice.previous = voice.current;
-        voice.remaining = voice.current.active ? fade : 0;
-        voice.current = { 0, 0, true };
+        voices[i].trigger (fade);
         lastPad = (int) i;
     };
     bool pressed = false;
     for (size_t i = 0; i < down.size(); ++i)
-        if ((b.pads[i] && ! down[i]) || (fireD && i == 3))
+        if (b.pads[i] && ! down[i])
         {
             trigger (i);
             pressed = true;
@@ -107,9 +129,45 @@ Pair Sampler::process (const BuildControls& b, const Sounds* sounds, double ppq,
             nextBeat += r;
         }
     }
+    const auto speed = [=, this] (const Sample& sample) {
+        return sample.bpm > 0 ? bps * rate * 60 / sample.bpm : 1.0;
+    };
+    const int hits = frame.macro.rate;
+    if (rollChoice != b.rollSound || ! selection.roll || ! hits)
+        rollVoice = {};
+    rollChoice = b.rollSound;
+    if (selection.roll && hits)
+    {
+        // Compare both positions on today's grid. A division change by itself is not a hit.
+        const double period = 1.0 / hits;
+        const auto cell = stepUnder (ppq, period);
+        const bool continuous = advancing && ppq >= lastPpq && ppq <= lastPpq + 2 * bps;
+        const bool crossed = continuous ? stepUnder (lastPpq, period) < cell
+                                        : std::abs (ppq - (double) cell * period) < 1e-9;
+        if (playing && crossed && frame.wet == 1) rollVoice.trigger (fade);
+        if (rollVoice.current.active || rollVoice.remaining)
+        {
+            out.roll = rollVoice.read (*selection.roll, speed (*selection.roll) * std::exp2 (frame.rollPitch / 12), 0, fade);
+            const float level = gain * (float) std::pow (10.0, frame.macro.rollDb / 20);
+            for (auto& x : out.roll) x *= level;
+        }
+    }
+    advancing = playing;
     lastPpq = ppq;
     roll = wanted;
-    if (! sounds) return {};
+    // A drop does not change the last manual pad or pass through COLOR.
+    if (hitChoice != b.hitSound || ! selection.hit) hitVoice = {};
+    hitChoice = b.hitSound;
+    if (selection.hit)
+    {
+        if (frame.fireHit) hitVoice.trigger (fade);
+        if (hitVoice.current.active || hitVoice.remaining)
+        {
+            out.bus = hitVoice.read (*selection.hit, speed (*selection.hit), 0, fade);
+            for (auto& x : out.bus) x *= gain;
+        }
+    }
+    if (! sounds) return out;
 
     const double transpose = b.colorType == pitch ? std::exp2 (c) : 1;
     const double decayRate = b.colorType == decay && c < 0 ? 1 / (rate * 2 * std::pow (0.02, -c)) : 0;
@@ -118,15 +176,7 @@ Pair Sampler::process (const BuildControls& b, const Sounds* sounds, double ppq,
     {
         auto& voice = voices[i];
         const auto& sample = sounds->pads[i];
-        const double speed = transpose * (sample.bpm > 0 ? bps * rate * 60 / sample.bpm : 1);
-        auto x = voice.current.read (sample, speed, decayRate);
-        if (voice.remaining > 0)
-        {
-            const auto old = voice.previous.read (sample, speed, decayRate);
-            const float weight = (float) voice.remaining-- / (float) fade;
-            for (size_t j = 0; j < 2; ++j)
-                x[j] += weight * old[j];
-        }
+        const auto x = voice.read (sample, transpose * speed (sample), decayRate, fade);
         for (size_t j = 0; j < 2; ++j)
             bus[j] += x[j];
     }
@@ -148,8 +198,9 @@ Pair Sampler::process (const BuildControls& b, const Sounds* sounds, double ppq,
     for (size_t i = 0; i < 2; ++i)
     {
         bus[i] = (bus[i] + returned[i]) * gain;
-        space[i] = b.colorType == spaceSend ? bus[i] * send : 0;
+        out.bus[i] += bus[i];
+        out.space[i] = b.colorType == spaceSend ? bus[i] * send : 0;
     }
-    return bus;
+    return out;
 }
 } // namespace dfx

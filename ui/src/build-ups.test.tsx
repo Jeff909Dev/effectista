@@ -4,7 +4,7 @@ import { act, createContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { freshState } from "./bridge/mock";
-import { demoBanks } from "./bridge/mock/banks";
+import { demoBanks, freshBuild } from "./bridge/mock/banks";
 import { createTransportClock, createTransportReadout } from "./transport/clock";
 
 const sent: Command[] = [];
@@ -78,8 +78,8 @@ beforeEach(async () => {
   root = createRoot(container as unknown as HTMLElement);
   view.state = freshState();
   view.state.mode = "build";
-  view.state.build.on = true;
-  view.state.build.banks = demoBanks(view.state.internalBpm);
+  view.state.build = { ...freshBuild(demoBanks(view.state.internalBpm)), on: true };
+  view.clock = createTransportClock();
   await draw();
 });
 afterEach(async () => {
@@ -136,19 +136,55 @@ it("sets the roll's contract index until release", async () => {
   expect(sent).toEqual(momentary("sampler.roll", ROLL_RATES.indexOf("2/3")));
 });
 
-it("latches a lever and releases it on the next click", async () => {
+it.each(["pointerup", "pointercancel"])("releases a momentary lever on %s", async (end) => {
+  for (const n of [1, 2, 3] as const) {
+    const id = `build.lever${n}.on` as const;
+    const lever = control(id);
+    await lever.fire("pointerdown");
+    expect(sent.splice(0)).toEqual(momentary(id).slice(0, 2));
+    await lever.fire(end);
+    expect(sent.splice(0)).toEqual(momentary(id).slice(2));
+  }
+});
+
+it("latches only the lever with HOLD and toggles it on successive presses", async () => {
   const lever = control("build.lever2.on");
-  await lever.fire("click");
-  view.state.build.levers[1]!.on = true;
-  await draw();
-  expect(lever.attrs.get("aria-pressed")).toBe("true");
-  await lever.fire("click");
-  expect(sent).toEqual([set("build.lever2.on", 1), set("build.lever2.on", 0)]);
+  const hold = find("aria-label", "HOLD LEVER 2");
+  await hold.fire("click");
+  expect(hold.attrs.get("aria-pressed")).toBe("true");
+  expect(find("aria-label", "HOLD LEVER 1").attrs.get("aria-pressed")).toBe("false");
+  for (const on of [true, false]) {
+    await lever.fire("pointerdown");
+    await lever.fire("pointerup");
+    await lever.fire("click");
+    expect(sent.splice(0)).toEqual([set("build.lever2.on", Number(on))]);
+    view.state.build.levers[1]!.on = on;
+    await draw();
+    expect(lever.attrs.get("aria-pressed")).toBe(String(on));
+  }
+  await hold.fire("click");
+  await lever.fire("pointerdown");
+  await lever.fire("pointerup");
+  expect(sent).toEqual(momentary("build.lever2.on"));
+});
+
+it("brackets START BUILD and STOP in one gesture per press", async () => {
+  for (const running of [false, true]) {
+    view.state.build.auto.running = running;
+    await draw();
+    const button = control("build.auto");
+    await button.fire("pointerdown");
+    expect(sent).toEqual(momentary("build.auto").slice(0, 2));
+    await button.fire("pointerup");
+    expect(sent.splice(0)).toEqual(momentary("build.auto"));
+  }
 });
 
 it("holds DROP only until release and displays the re-arm instruction", async () => {
   const drop = control("build.drop");
+  expect(drop.textContent).toBe("DROP NOW");
   await drop.fire("pointerdown");
+  expect(sent).toEqual(momentary("build.drop").slice(0, 2));
   await drop.fire("pointerup");
   expect(sent).toEqual(momentary("build.drop"));
   view.state.build.dropped = true;
@@ -179,12 +215,44 @@ it("follows the bank kind, sync, seconds and missing user pads", async () => {
   }
 });
 
+it.each([
+  ["roll", "ROLL SOUND", "909 CLAP", "909 CLOSED HAT", 1],
+  ["hit", "DROP HIT", "909 CRASH", "909 CRASH 2", 2],
+] as const)("picks a %s bank and pad together and keeps them across browsing", async (kind, label, initial, name, pad) => {
+  const b = view.state.build;
+  const radio = (sound: string) => find("aria-label", `${label} ${sound}`);
+  expect(radio(initial).attrs.get("aria-checked")).toBe("true");
+  b.bankIndex = 1;
+  await draw();
+  const pick = radio(name);
+  expect(pick.attrs.get("role")).toBe("radio");
+  expect(pick.attrs.get("data-param")).toBe(`build.${kind}.pad`);
+  expect(pick.attrs.get("aria-checked")).toBe("false");
+  await pick.fire("click");
+  expect(sent).toEqual([set(`build.${kind}.bank`, 1), set(`build.${kind}.pad`, pad)]);
+  b[`${kind}Sound`] = { bank: 1, pad, name, loaded: true };
+  for (const bank of [1, 0, 1]) {
+    b.bankIndex = bank;
+    await draw();
+    const checked = nodes.filter((n) => n.attrs.get("data-param") === `build.${kind}.pad` && n.attrs.get("aria-checked") === "true");
+    expect(checked.map((n) => n.attrs.get("aria-label"))).toEqual(bank === 1 ? [`${label} ${name}`] : []);
+  }
+});
+
+it("names the chosen hit in the map while browsing another bank", async () => {
+  view.state.build.hitSound = { bank: 6, pad: 2, name: "SUB BOOM", loaded: true };
+  await draw();
+  find("aria-label", "Build map");
+  expect(nodes.map((n) => n.textContent)).toEqual(expect.arrayContaining(["ROLL 1/4", "1/8", "1/16", "1/32", "DROP · SUB BOOM"]));
+});
+
 it("shows the five macro readings, including all roll divisions", async () => {
-  for (const amount of [0, 0.64, 0.7, 0.875, 1]) {
+  view.state.build.rollSound = { bank: 2, pad: 2, name: "CLASSIC SNARE", loaded: true };
+  for (const amount of [0, 0.25, 0.64, 0.75, 0.875, 1]) {
     view.state.build.amount = amount;
     await draw();
     const m = buildMacro(amount);
-    const values = [`HP ${Math.round(20 * 100 ** m.filter)} Hz`, `${Math.round(100 * m.noise)} %`, m.roll ? `1/${4 * m.cycles}` : "OFF", `${Math.round(100 * m.verb)} %`, `+${m.pitch} st`];
+    const values = [`HP ${Math.round(20 * 100 ** m.filter)} Hz`, `${Math.round(100 * m.noise)} %`, m.rate ? `1/${4 * m.rate} · CLASSIC SNARE` : "OFF", `${Math.round(100 * m.verb)} %`, `+${m.pitch} st`];
     expect(nodes.filter((n) => n.attrs.get("role") === "meter").map((n) => n.attrs.get("aria-valuetext"))).toEqual(values);
   }
 });
@@ -197,20 +265,63 @@ it("sends a complete gesture for BUILD keyboard steps and double-click reset", a
   expect(sent).toEqual([...change(0.1), ...change(0)]);
 });
 
-it("wraps the bar on the last tick, including the host's count-in", async () => {
-  const tick = (ppq: number, expected: string) => {
+async function tick(ppq: number) {
+  await act(() => {
     view.clock.update({ ...view.state.transport, ppq, playing: true }, 0);
     painters.forEach((paint) => paint());
-    expect(nodes.some((n) => n.textContent === expected)).toBe(true);
-  };
-  tick(-0.1, "BUILD · BAR 8 / 8");
-  tick(20, "BUILD · BAR 6 / 8");
-  tick(32, "BUILD · BAR 1 / 8");
+  });
+}
+
+it("counts down from the armed start, keeping this run's length when LENGTH changes", async () => {
+  const button = control("build.auto");
+  expect(button.textContent).toBe("START BUILD · 8 BARS");
+  expect(nodes.some((n) => n.textContent === "BUILD · READY")).toBe(true);
+  view.state.build.auto = { running: true, startPpq: 4, bars: 8 };
+  await draw();
+  await tick(-0.1);
+  expect(button.textContent).toBe("DROP IN 8 BARS · STOP");
   await find("role", "radio", "16").fire("click");
   expect(sent).toEqual([set("build.length", 2)]);
   view.state.build.length = 2;
   await draw();
-  tick(32, "BUILD · BAR 9 / 16");
+  await tick(24);
+  expect(button.textContent).toBe("DROP IN 3 BARS · STOP");
+  expect(nodes.some((n) => n.textContent === "BUILD · BAR 6 / 8")).toBe(true);
+  await tick(32);
+  expect(button.textContent).toBe("DROP IN 1 BAR · STOP");
+  view.state.build.auto.running = false;
+  await draw();
+  expect(button.textContent).toBe("START BUILD · 16 BARS");
+});
+
+it("shows the greater of the fader and the ramp without writing automation", async () => {
+  view.state.build.amount = 0.5;
+  view.state.build.auto = { running: true, startPpq: 4, bars: 8 };
+  await draw();
+  await tick(12);
+  expect(control("build.amount").attrs.get("aria-valuenow")).toBe("0.5");
+  await tick(28);
+  expect(control("build.amount").attrs.get("aria-valuenow")).toBe("0.75");
+  expect(find("aria-label", "ROLL").attrs.get("aria-valuetext")).toBe("1/16 · 909 CLAP");
+  expect(sent).toEqual([]);
+});
+
+it("flashes the hit for a second after the last bar", async () => {
+  vi.useFakeTimers();
+  try {
+    view.state.build.auto = { running: true, startPpq: 4, bars: 8 };
+    await draw();
+    await tick(36);
+    view.state.build.auto.running = false;
+    await draw();
+    await act(() => { vi.advanceTimersByTime(100); });
+    expect(control("build.auto").textContent).toBe("DROP · 909 CRASH");
+    expect(nodes.some((n) => n.textContent === "DROP")).toBe(true);
+    await act(() => { vi.advanceTimersByTime(1100); });
+    expect(control("build.auto").textContent).toBe("START BUILD · 8 BARS");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("flushes the last drag value on pointer release", async () => {

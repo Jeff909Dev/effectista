@@ -234,6 +234,9 @@ TEST_CASE ("state: host automation of every parameter reaches the page: the seri
         const auto parts = juce::StringArray::fromTokens (s, ".", "");
         if (parts[0] == "build" || parts[0] == "sampler")
         {
+            if (parts[1] == "auto") return v["build"]["autoPressed"];
+            if (parts[0] == "build" && parts.size() == 3 && (parts[1] == "roll" || parts[1] == "hit"))
+                return v["build"][juce::Identifier (parts[1] + "Sound")][juce::Identifier (parts[2])];
             if (parts[1].startsWith ("lever"))
                 return v["build"]["levers"][parts[1].getTrailingIntValue() - 1][juce::Identifier (parts[2])];
             if (parts[1] == "pad")
@@ -264,7 +267,7 @@ TEST_CASE ("state: host automation of every parameter reaches the page: the seri
             dfxtest::fail (__FILE__, __LINE__, spec.id + " shows " + std::to_string (value) + " after automation to " + std::to_string (want));
         ++moved;
     }
-    CHECK_EQ (moved, 72);
+    CHECK_EQ (moved, 77);
 }
 
 TEST_CASE ("state: transport.setPlaying and setBpm drive the internal clock, the tempo clamped to 40..240")
@@ -281,7 +284,7 @@ TEST_CASE ("state: transport.setPlaying and setBpm drive the internal clock, the
     CHECK_EQ (run (host.state, json (R"({"type":"warp.drive"})")), std::string ("Unknown command warp.drive"));
 }
 
-TEST_CASE ("state: a 53-parameter STEP save clears all 19 new controls and keeps STEP automation at 1")
+TEST_CASE ("state: a 53-parameter STEP save clears all 24 new controls and keeps STEP automation at 1")
 {
     dfxtest::Host host;
     run (host.state, json (R"({"type":"param.set","id":"mode","value":1})"));
@@ -295,7 +298,7 @@ TEST_CASE ("state: a 53-parameter STEP save clears all 19 new controls and keeps
         const auto id = child->getStringAttribute ("id");
         if (id.startsWith ("build.") || id.startsWith ("sampler.")) additions.push_back (child);
     }
-    CHECK_EQ (additions.size(), (size_t) 19);
+    CHECK_EQ (additions.size(), (size_t) 24);
     for (auto* child : additions)
     {
         auto* p = host.state.apvts.getParameter (child->getStringAttribute ("id"));

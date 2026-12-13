@@ -66,8 +66,8 @@ void DiceFxProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     lastBlockBeats = 0;
     advancedLastBlock = false;
     internalPpq = 0;
-    pluginState.setDropped (false);
-    pluginState.banks.prepare (sampleRate, *pluginState.params.bank);
+    pluginState.reportBuild (false, {});
+    pluginState.banks.prepare (sampleRate, pluginState.params);
     engine.prepare (sampleRate);
     demo.prepare (sampleRate);
     // PITCH's latency, always: a latency that moved with a parameter would make the host re-align
@@ -131,7 +131,7 @@ void DiceFxProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
             demo.render (l, r, n, ppq, bpm / (60.0 * rate), playing);
         }
         engine.process (l, r, n, { ppq, bpm / (60.0 * rate), playing }, &input, &output);
-        pluginState.setDropped (engine.dropped());
+        pluginState.reportBuild (engine.dropped(), engine.autoRun());
         for (int c = 2; c < channels; ++c)
             buffer.clear (c, 0, n);
     }

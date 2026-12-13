@@ -63,6 +63,7 @@ void Engine::prepare (double sampleRate)
     buildChain.prepare (sampleRate);
     buildReader = 0;
     buildRan = heardDrop = false;
+    heardRun = {};
     latest = delayedReader = pitchReader = 0;
     automation[0] = { c };
     single.prepare (sampleRate, c.single);
@@ -261,6 +262,7 @@ void Engine::chunk (float* left, float* right, int n, const Transport& transport
     if (! buildRuns && delayed >= 0)
         buildChain.sampler.observe (c.build);
     buildRan = buildRuns;
+    heardRun = buildRuns ? momentAt (delayed + n - 1).build.run : AutoRun {};
     heardDrop = buildRuns && momentAt (delayed + n - 1).build.dropped;
 
     // The modes: each runs while it is heard, and starts again from silence.
@@ -333,7 +335,7 @@ void Engine::chunk (float* left, float* right, int n, const Transport& transport
     }
     stepRan = stepRuns;
 
-    const auto* sounds = banks.acquire (banks.clamp (c.build.bank));
+    const auto sounds = banks.acquire (c.build);
 
     // MIX, OUTPUT, BYPASS.
     mix.target = c.mix;
@@ -349,11 +351,10 @@ void Engine::chunk (float* left, float* right, int n, const Transport& transport
             const auto& t = momentAt (delayed + i);
             const Pair dry { dryL[i], dryR[i] };
             const Pair pitched = shifts ? Pair { shiftedL[i], shiftedR[i] } : dry;
-            Pair space {};
-            const auto bus = buildChain.sampler.process (c.build, sounds, t.ppq, t.beatsPerSample, t.playing, t.build.fireD, space);
-            auto wet = buildChain.process (dry, pitched, t.build, t.ppq, t.beatsPerSample, space);
-            wet[0] += bus[0];
-            wet[1] += bus[1];
+            const auto samples = buildChain.sampler.process (c.build, sounds, t.ppq, t.beatsPerSample, t.playing, t.build);
+            auto wet = buildChain.process (dry, pitched, t.build, t.ppq, t.beatsPerSample, samples);
+            wet[0] += samples.bus[0];
+            wet[1] += samples.bus[1];
             l = build == 1 ? wet[0] : l + build * (wet[0] - l);
             r = build == 1 ? wet[1] : r + build * (wet[1] - r);
         }

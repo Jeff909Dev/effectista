@@ -13,9 +13,11 @@ struct Sample
 
 struct Sounds
 {
-    int index = -1;
+    int index = -1, pad = -1; // -1 decodes the whole bank
     std::array<Sample, 4> pads;
 };
+
+struct ParamAtomics;
 
 /** A single audio reader pins its bank across chunks, including the delay between
     a host edit and its arrival on the delayed timeline. Only the message timer
@@ -25,10 +27,15 @@ class Banks final : private juce::Thread, private juce::Timer
 public:
     explicit Banks (const juce::File& file);
     ~Banks() override;
-    void prepare (double sampleRate, const std::atomic<float>& selection);
-    std::vector<Bank> view() const;
+    void prepare (double sampleRate, const ParamAtomics&);
+    void describeView (EngineView&) const;
     int clamp (int index) const { return std::min (index, (int) paths.size() + 1); }
-    const Sounds* acquire (int index);
+    struct Selection
+    {
+        const Sounds* bank;
+        const Sample *roll, *hit;
+    };
+    Selection acquire (const BuildControls&);
     std::atomic<std::uint64_t> changes { 0 };
 
 private:
@@ -40,11 +47,17 @@ private:
     std::vector<Bank> catalog;
     std::array<Sounds, 2> factory;
     double rate = 0;
-    const std::atomic<float>* selected = nullptr;
+    struct Slot
+    {
+        const std::atomic<float> *bank {}, *pad {};
+        SoundChoice last { -1, -1 };
+        std::unique_ptr<Sounds> current;
+        std::vector<std::unique_ptr<Sounds>> retired;
+        std::atomic<const Sounds*> published {}, pinned {};
+        static_assert (decltype (published)::is_always_lock_free);
+    };
+    Slot browse, roll, hit;
+    const Sounds* acquire (Slot&, SoundChoice);
     mutable std::mutex ownership;
-    std::unique_ptr<Sounds> current;
-    std::vector<std::unique_ptr<Sounds>> retired;
-    std::atomic<const Sounds*> published {}, pinned {};
-    static_assert (decltype (published)::is_always_lock_free);
 };
 } // namespace dfx

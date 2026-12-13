@@ -15,8 +15,11 @@ struct BuildFrame
     BuildMacro macro {};
     float spiral = 0;
     bool spiralOn = false;
-    bool fireD = false, dropped = false, clearTails = false;
+    float gateDepth = 0;
+    double rollPitch = 0;
+    bool fireHit = false, dropped = false, clearTails = false;
     float wet = 1;
+    AutoRun run {};
 };
 
 class BuildMotion
@@ -32,6 +35,10 @@ private:
     int fadeLength = 0, remaining = 0, leaving = 0;
     bool started = false, down = false, armed = false;
     double boundary = 0, previousAmount = 0;
+    AutoRun run;
+    bool autoDown = false;
+    double automatic = 0, cancelFrom = 0;
+    int cancelLength = 0, cancelling = 0;
     dsp::Smoothed amount;
     std::array<dsp::Smoothed, 6> levers;
 };
@@ -58,7 +65,8 @@ public:
     void prepare (double sampleRate);
     void reset();
     void observe (const BuildControls& b) { down = b.pads; }
-    Pair process (const BuildControls&, const Sounds*, double ppq, double bps, bool playing, bool fireD, Pair& space);
+    struct Output { Pair bus {}, space {}, roll {}; };
+    Output process (const BuildControls&, Banks::Selection, double ppq, double bps, bool playing, const BuildFrame&);
 
 private:
     struct Head
@@ -72,7 +80,12 @@ private:
     {
         Head current, previous;
         int remaining = 0;
+        void trigger (int fadeSamples);
+        Pair read (const Sample&, double speed, double decayRate, int fadeSamples);
     };
+    Voice rollVoice, hitVoice;
+    SoundChoice rollChoice, hitChoice;
+    bool advancing = false;
     double rate = 0, lastPpq = 0, nextBeat = 0;
     int fade = 0, lastPad = -1, roll = 0, bank = -1;
     bool started = false, swung = false;
@@ -88,7 +101,7 @@ class BuildChain
 public:
     void prepare (double rate);
     void reset();
-    Pair process (Pair dry, Pair shifted, const BuildFrame&, double ppq, double beatsPerSample, Pair space);
+    Pair process (Pair dry, Pair shifted, const BuildFrame&, double ppq, double beatsPerSample, const Sampler::Output&);
     Sampler sampler;
 
 private:

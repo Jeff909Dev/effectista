@@ -23,6 +23,9 @@ BuildControls ParamAtomics::build() const
     BuildControls b;
     b.on = buildOn->load() >= 0.5f;
     b.drop = drop->load() >= 0.5f;
+    b.autoPressed = autoPressed->load() >= 0.5f;
+    b.rollSound = { (int) rollBank->load(), (int) rollPad->load() };
+    b.hitSound = { (int) hitBank->load(), (int) hitPad->load() };
     b.amount = plain (amount);
     b.length = (int) length->load();
     b.bank = (int) bank->load();
@@ -66,6 +69,11 @@ PluginState::PluginState (juce::AudioProcessor& processor, bool isStandalone, co
     params.amount = raw ("build.amount");
     params.length = raw ("build.length");
     params.drop = raw ("build.drop");
+    params.autoPressed = raw ("build.auto");
+    params.rollBank = raw ("build.roll.bank");
+    params.rollPad = raw ("build.roll.pad");
+    params.hitBank = raw ("build.hit.bank");
+    params.hitPad = raw ("build.hit.pad");
     params.bank = raw ("sampler.bank");
     params.roll = raw ("sampler.roll");
     params.color = raw ("sampler.color");
@@ -246,7 +254,8 @@ EngineView PluginState::view() const
     v.step = stepFx();
     v.build = params.build();
     v.dropped = dropped.load();
-    v.banks = banks.view();
+    v.run = { running.load(), startPpq.load(), bars.load() };
+    banks.describeView (v);
     v.mix = plain (params.mix);
     v.output = plain (params.output);
     v.bypass = params.bypass->load() >= 0.5f;

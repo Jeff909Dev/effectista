@@ -57,6 +57,7 @@ public:
         what the host's delay compensation lets the user hear then (shared/contract.ts § Transport). */
     Transport heard() const { return heardAtBlock; }
 
+    AutoRun autoRun() const { return heardRun; }
     bool dropped() const { return heardDrop; }
 
     static constexpr int kChunk = SingleChain::kMaxChunk;
@@ -122,6 +123,7 @@ private:
     BuildMotion motion;
     BuildChain buildChain;
     bool buildRan = false, heardDrop = false;
+    AutoRun heardRun;
     size_t buildReader = 0;
     std::int64_t pitchFloor = 0;
     SingleChain single;

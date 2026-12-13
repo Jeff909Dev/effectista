@@ -152,7 +152,7 @@ await shoot(page, "09-tooltip-bypass", { atRest: false });
 
 await page.close();
 
-// 10 to 36: the modes and the spectrogram. The picture holds 6 s, so a shot that turns something
+// 10 to 38: the modes and the spectrogram. The picture holds 6 s, so a shot that turns something
 // does it 3 s in, and the picture shows before and after side by side. Each shot has its own page
 // and they run together; the mock's clock is each page's own.
 
@@ -187,6 +187,20 @@ const paintRun = (kind, from, to) => async (p) => {
 const TURN = { before: 3000, after: 3000 };
 
 const buildDemo = "?mode=build&banks=demo";
+// Auto starts the clock. Shoot within bar 6 (about 1.94 s at 124 BPM).
+const runningBuild = {
+  query: `${buildDemo}&build=auto&bar=6`,
+  after: 900,
+  act: async (p) => {
+    await p.locator(".build-head").waitFor();
+    const plot = await p.locator("[data-spectrogram]").boundingBox();
+    const map = await p.getByRole("group", { name: "Build map" }).boundingBox();
+    const head = await p.locator(".build-head").boundingBox();
+    // The picture sweeps under its own write head (spectrogram.tsx), so this head marks the map only.
+    check(`${p.viewportSize().width} build: the map's playhead sits on the map, inside the picture's columns`,
+      head && plot && map && head.y === map.y && head.y + head.height === map.y + map.height && head.x > plot.x && head.x < plot.x + plot.width);
+  },
+};
 const scenes = {
   // SINGLE at its default: the chain at rest, the loop passing as it is.
   "10-single-playing": { query: "?play=1", after: 6200 },
@@ -228,12 +242,19 @@ const scenes = {
   "29-min-size-step-32-steps": { query: "?mode=step&dice=5&play=1", viewport: MIN_VIEWPORT, act: async (p) => p.getByRole("radio", { name: "32 steps" }).click(), after: 4500 },
   "33-build-ups": { query: buildDemo, expectAmber: 2 },
   "34-build-ups-playing": {
-    query: `${buildDemo}&play=1&set=build.amount:0.64,build.lever1.on:1,sampler.bank:0,sampler.colorType:0,sampler.color:-0.3`,
+    query: `${buildDemo}&play=1&set=build.amount:0.64,sampler.color:-0.3`,
+    act: async (p) => {
+      await p.getByRole("radio", { name: "ROLL SOUND 909 RIDE" }).click();
+      await p.getByRole("button", { name: "HOLD LEVER 1" }).click();
+      await p.locator('[data-param="build.lever1.on"]').click();
+    },
     after: 6200,
     expectAmber: 3,
   },
-  "35-min-size-build-ups": { query: buildDemo, viewport: MIN_VIEWPORT, expectAmber: 2 },
-  "36-build-ups-dropped": { query: `${buildDemo}&set=build.amount:0.64,build.drop:1,build.drop:0`, expectAmber: 2 },
+  "35-min-size-build-ups": { query: `${buildDemo}&set=sampler.bank:10,build.roll.bank:10,build.roll.pad:2`, viewport: MIN_VIEWPORT, expectAmber: 2 },
+  "36-build-ups-dropped": { query: `${buildDemo}&set=build.hit.bank:6,build.hit.pad:2,build.amount:0.64,build.drop:1,build.drop:0`, expectAmber: 2 },
+  "37-build-ups-running": runningBuild,
+  "38-min-size-build-ups-running": { ...runningBuild, viewport: MIN_VIEWPORT },
 };
 // Each scene is shot the moment it ends, so its 6 s of picture are the ones it set up.
 await Promise.all(

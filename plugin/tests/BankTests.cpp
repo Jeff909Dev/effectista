@@ -45,6 +45,16 @@ namespace
         return dfx::bridge::toVar (p->state().view())["build"]["banks"];
     }
 
+    bool soundReady (Plugin& p, const char* key)
+    {
+        for (int i = 0; i < 500; ++i)
+        {
+            if ((bool) dfx::bridge::toVar (p->state().view())["build"][key]["loaded"]) return true;
+            juce::Thread::sleep (4);
+        }
+        return false;
+    }
+
     bool loaded (Plugin& p, int index)
     {
         for (int i = 0; i < 500; ++i)
@@ -179,7 +189,7 @@ TEST_CASE ("pads: COLOR filters, shortens, echoes or spatializes the bus indepen
     CHECK (rmsDb (play (5, 1).l, 32000, 42000) > -50);
 }
 
-TEST_CASE ("DROP: strict phrase boundary on delayed ppq fires D, with SUB BOOM as the onset probe")
+TEST_CASE ("DROP: next bar fires the default hit, with SUB BOOM as the onset probe")
 {
     Catalog catalog;
     // In the factory order SUB BOOM is C. Put that exact synthesized sound on D in a test bank.
@@ -192,9 +202,10 @@ TEST_CASE ("DROP: strict phrase boundary on delayed ppq fires D, with SUB BOOM a
     Catalog::write (catalog.dir.getChildFile ("boom.wav"), boom, 48000);
 
     Plugin p (catalog.file);
-    p.set ("build.on", 1).set ("build.amount", 0.2).set ("build.length", 0).set ("build.drop", 1).prepare();
+    p.set ("build.on", 1).set ("build.amount", 0.2).set ("build.roll.pad", 2).set ("build.length", 0).set ("build.drop", 1).prepare();
     CHECK (loaded (p, 0));
-    const auto clock = Timeline::at (120).jump (8192, 15.75);
+    CHECK (soundReady (p, "hitSound"));
+    const auto clock = Timeline::at (120).jump (8192, 3.75);
     const int landing = 8192 + 6000 + p.latency();
     const auto out = p.play (silence (32000), 512, clock, [&] (long at) {
         if (at == 512) p.set ("build.drop", 0);
@@ -285,13 +296,197 @@ TEST_CASE ("banks: mono AIFF is duplicated, capped at 120 s and refreshed on a s
     CHECK (! (bool) banks (p)[0]["pads"][3]["loaded"]);
 }
 
-TEST_CASE ("DROP: firing at zero stays latched until a downward crossing, even with NOISE UP held")
+TEST_CASE ("DROP NOW: below .05 the next manual build needs no reset")
+{
+    for (double amount : { 0.0, 0.049 })
+    {
+        Plugin p;
+        p.set ("build.on", 1).set ("build.amount", amount).set ("build.drop", 1).prepare();
+        p.play (silence (8000), 333, Timeline::at (120, 48000, false));
+        CHECK (! p->state().view().dropped);
+    }
+}
+
+TEST_CASE ("DROP NOW: next bar fires the independent hit and ends auto, only manual drops latch")
+{
+    Catalog catalog;
+    for (bool automatic : { false, true })
+    {
+        const auto play = [&] (bool missing) {
+            Plugin p (catalog.file);
+            p.set ("build.on", 1).set ("build.amount", 0.05).set ("build.auto", automatic)
+                .set ("build.roll.pad", 2).set ("sampler.bank", 2).set ("sampler.volume", -6)
+                .set ("build.hit.bank", missing ? 0 : 3).set ("build.hit.pad", 2).prepare();
+            auto clock = Timeline::at (120).jump (0, 3.875).jump (8192, 7.75);
+            const auto out = p.play (silence (26000), 512, clock, [&] (long at) {
+                if (at == 8192) p.set ("build.drop", 1);
+                if (at == 8704) p.set ("build.drop", 0);
+                if (at == 19456)
+                {
+                    const auto build = dfx::bridge::toVar (p->state().view())["build"];
+                    CHECK_EQ ((bool) build["auto"]["running"], automatic);
+                    CHECK (! (bool) build["dropped"]);
+                }
+            });
+            const auto view = p->state().view();
+            CHECK_EQ (view.dropped, ! automatic);
+            CHECK (! view.run.running);
+            p.set ("build.amount", 0.049);
+            p.play (silence (8000), 512, clock);
+            CHECK (! p->state().view().dropped);
+            return out;
+        };
+        const auto hit = play (false), silent = play (true);
+        constexpr int landing = 8192 + 6000 + 5760;
+        CHECK_EQ (maxDiffDb (hit, silent, 0, 0, landing), -400.0);
+        CHECK_NEAR (hit.l[landing] - silent.l[landing], 0.9 * std::pow (10.0, -6.0 / 20), 1e-6);
+    }
+}
+
+TEST_CASE ("banks: roll and hit load single pads independently while browsing a third bank")
 {
     Catalog catalog;
     Plugin p (catalog.file);
-    p.set ("build.on", 1).set ("build.lever1.on", 1).set ("build.drop", 1).prepare();
-    CHECK (loaded (p, 0));
-    const auto out = p.play (silence (20000), 333, Timeline::at (120, 48000, false));
-    CHECK_EQ (rmsDb (out.l, p.latency() + 480, 20000), -400.0);
-    CHECK ((bool) dfx::bridge::toVar (p->state().view())["build"]["dropped"]);
+    p.set ("sampler.bank", 2).set ("build.roll.pad", 1).set ("build.hit.bank", 1).prepare();
+    CHECK (soundReady (p, "rollSound"));
+    CHECK (soundReady (p, "hitSound"));
+    const auto b = dfx::bridge::toVar (p->state().view())["build"];
+    CHECK (b["rollSound"]["name"] == "FREE");
+    CHECK (b["hitSound"]["name"] == "D");
+    CHECK (! (bool) b["banks"][0]["pads"][0]["loaded"]);
+    CHECK (! (bool) b["banks"][1]["pads"][0]["loaded"]);
+    p.set ("build.roll.pad", 2);
+    const auto missing = dfx::bridge::toVar (p->state().view())["build"];
+    CHECK (missing["rollSound"]["name"] == "MISSING");
+    CHECK (! (bool) missing["rollSound"]["loaded"]);
+    CHECK ((bool) missing["hitSound"]["loaded"]);
+    p.set ("build.hit.bank", 63).set ("build.roll.bank", 2);
+    const auto factory = dfx::bridge::toVar (p->state().view())["build"];
+    CHECK (factory["rollSound"]["name"] == "OPEN HAT" && (bool) factory["rollSound"]["loaded"]);
+    CHECK (factory["hitSound"]["name"] == "REVERSE CRASH" && (bool) factory["hitSound"]["loaded"]);
+    CHECK_EQ ((int) factory["hitSound"]["bank"], 63);
+}
+
+TEST_CASE ("ROLL: 120 BPM grid to the sample, -18 + 18b dB before HPF, VOLUME and silence below .02")
+{
+    Catalog catalog;
+    Stereo impulse (16);
+    impulse.l[0] = impulse.r[0] = 1;
+    Catalog::write (catalog.dir.getChildFile ("boom.wav"), impulse, 48000);
+    for (const auto [b, period] : std::array<std::pair<double, int>, 6> {{
+             { 0.01, 0 }, { 0.02, 24000 }, { 0.3, 24000 }, { 0.6, 12000 }, { 0.8, 6000 }, { 0.95, 3000 } }})
+    {
+        const auto play = [&] (int pad) {
+            Plugin p (catalog.file);
+            p.set ("build.on", 1).set ("build.amount", b).set ("sampler.bank", 1)
+                .set ("sampler.volume", -6).set ("build.roll.pad", pad).prepare();
+            if (pad == 3) CHECK (soundReady (p, "rollSound"));
+            return p.play (silence (80000), 317, Timeline::at (120).jump (0, 0.0625));
+        };
+        // Subtract the same deterministic noise and compare only the roll path.
+        const auto wet = play (3), missing = play (2);
+        if (! period)
+        {
+            CHECK_EQ (rmsDb (wet.l, 0, 80000), -400.0);
+            continue;
+        }
+        const int first = 5760 + period - 1500;
+        const double g = std::tan (kPi * 20 * std::pow (100, b) / 48000);
+        const double gain = std::pow (10.0, (-24 + 18 * b) / 20) / (1 + g + g * g);
+        CHECK_NEAR (20 * std::log10 ((wet.l[(size_t) first] - missing.l[(size_t) first]) / gain), 0, 0.1);
+        int attacks = 0;
+        for (size_t i = 0; i < wet.size(); ++i)
+            if (wet.l[i] - missing.l[i] > 0.7 * gain)
+                CHECK_EQ ((int) i, first + period * attacks++);
+        CHECK_EQ (attacks, 1 + (79999 - first) / period);
+    }
+}
+
+TEST_CASE ("ROLL: a silent WAV at .6 leaves the filtered input independent of gate phase")
+{
+    Catalog catalog;
+    Catalog::write (catalog.dir.getChildFile ("boom.wav"), silence (200), 48000);
+    const auto play = [&] (double ppq) {
+        Plugin p (catalog.file);
+        p.set ("build.on", 1).set ("build.amount", 0.6).set ("build.roll.pad", 3).prepare();
+        CHECK (soundReady (p, "rollSound"));
+        return p.play (sine (50000, 3000, 0.6), 512, Timeline::at (120).jump (0, ppq));
+    };
+    const auto a = play (0), b = play (0.5);
+    CHECK_EQ (maxDiffDb (a, b, 0, 0, 50000), -400.0);
+    CHECK (rmsDb (a.l, 5760 + 13000, 5760 + 22000) > -9);
+}
+
+TEST_CASE ("auto: next bar, linear over 8 bars, manual maximum and 50 ms cancellation without a hit")
+{
+    dfx::BuildMotion motion;
+    motion.prepare (48000);
+    dfx::BuildControls b;
+    b.on = b.autoPressed = true;
+    CHECK_EQ (motion.next (b, 1.25, true).macro.filter, 0.0);
+    b.autoPressed = false;
+    for (double ppq : { 3.99, 4.0, 4.25, 7.5, 12.0, 20.0, 28.0 })
+        CHECK_NEAR (motion.next (b, ppq, true).macro.filter, std::max (0.0, (ppq - 4) / 32), 1e-10);
+    b.autoPressed = true;
+    motion.next (b, 28, true);
+    for (int i = 1; i <= 2400; ++i)
+    {
+        const auto frame = motion.next (b, 28 + i / 24000.0, true);
+        if (i == 1200 || i == 2400)
+            CHECK_NEAR (frame.macro.filter, 0.75 * (1 - i / 2400.0), 0.0004);
+        CHECK (! frame.fireHit);
+    }
+    const auto end = motion.next (b, 36, true);
+    CHECK (! end.fireHit && ! end.dropped && end.macro.filter == 0);
+
+    motion.prepare (48000);
+    b.amount = 0.4;
+    CHECK_EQ (motion.next (b, 3.5, false).macro.filter, 0.4);
+    CHECK_EQ (motion.next (b, 11.5, true).macro.filter, 0.4);
+    CHECK_EQ (motion.next (b, 19.5, true).macro.filter, 0.5);
+}
+
+TEST_CASE ("auto: at 124 BPM the delayed hit lands exactly 8 bars after start, also across a tempo change")
+{
+    for (const bool change : { false, true })
+    {
+        constexpr int start = 12000, tempoAt = 192000;
+        const double beat = 48000 * 60.0 / 124;
+        auto clock = Timeline::at (124).jump (0, 4 - start / beat);
+        if (change) clock.tempo (tempoAt, 150);
+        const int end = change ? tempoAt + (int) std::ceil ((36 - clock.ppq (tempoAt)) * 19200)
+                               : start + (int) std::ceil (32 * beat);
+        const auto render = [&] (bool withHit) {
+            Catalog catalog;
+            if (withHit)
+            {
+                Stereo impulse (16);
+                impulse.l[0] = impulse.r[0] = 0.75f;
+                Catalog::write (catalog.dir.getChildFile ("boom.wav"), impulse, 48000);
+            }
+            Plugin p (catalog.file);
+            p.set ("build.on", 1).set ("build.auto", 1).set ("build.roll.pad", 2).prepare();
+            CHECK (loaded (p, 0));
+            if (withHit) CHECK (soundReady (p, "hitSound"));
+            auto out = p.play (silence ((size_t) end + 10000), 256, clock, [&] (long at) {
+                if (at == 256) p.set ("build.auto", 0);
+                if (at == 8192)
+                {
+                    const auto run = dfx::bridge::toVar (p->state().view())["build"]["auto"];
+                    CHECK ((bool) run["running"]);
+                    CHECK_EQ ((double) run["startPpq"], 4.0);
+                    CHECK_EQ ((int) run["bars"], 8);
+                }
+            });
+            const auto state = dfx::bridge::toVar (p->state().view())["build"];
+            CHECK (! (bool) state["dropped"] && ! (bool) state["auto"]["running"]);
+            CHECK (rmsDb (out.l, end, end + p.latency()) > -30);
+            CHECK_EQ (rmsDb (out.l, end + p.latency() + 480, end + 10000), -400.0);
+            return out;
+        };
+        const auto wet = render (true), dry = render (false);
+        const int landing = end + 5760;
+        CHECK_EQ (maxDiffDb (wet, dry, 0, 0, landing), -400.0);
+        CHECK_NEAR (wet.l[(size_t) landing] - dry.l[(size_t) landing], 0.75, 1e-6);
+    }
 }

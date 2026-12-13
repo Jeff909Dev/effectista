@@ -65,19 +65,20 @@ TEST_CASE ("BUILD UPS: full noise is -12 dBFS before the return, with no sound b
 {
     Plugin p;
     p.set ("build.on", 1).set ("build.amount", 1).prepare();
-    const auto out = p.play (silence (24000), 512, Timeline::at (120));
+    const auto out = p.play (silence (24000), 512, Timeline::at (120).jump (0, 0.01));
     CHECK_EQ (rmsDb (out.l, 0, p.latency()), -400.0);
     CHECK_NEAR (rmsDb (out.l, p.latency(), p.latency() + 1100), -12.0, 1.0);
 }
 
-TEST_CASE ("BUILD UPS: at .9 the gate switches every 3000 samples and follows a ppq jump")
+TEST_CASE ("BUILD UPS: ROLL UP switches every 3000 samples and follows a ppq jump")
 {
     // Compare against a copy with the clock moved into the opposite half. The first
     // different sample is the edge, including the first sample after a locate.
-    const auto in = sine (50000, 3100, 0.6);
+    Stereo in (50000);
+    std::fill (in.l.begin(), in.l.end(), 0.6f);
     auto play = [&] (Timeline t) {
         Plugin p;
-        p.set ("build.on", 1).set ("build.amount", 0.9).prepare();
+        p.set ("build.on", 1).set ("build.lever1.type", 4).set ("build.lever1.on", 1).prepare();
         return p.play (in, 100, t);
     };
     const auto regular = play (Timeline::at (120));
@@ -114,4 +115,36 @@ TEST_CASE ("BUILD UPS: SPIRAL starts at a quarter beat, halves every beat and ri
     });
     for (size_t i = 0; i < 4; ++i)
         CHECK_NEAR (out.l[5760 + 24000 * i + 2000 + (6000 >> i)], 1, 0.01);
+}
+
+TEST_CASE ("ROLL: crossing within a nanobeat still attacks, SYNC stacks with pitch and the old read fades in 96 samples")
+{
+    dfx::Sampler sampler;
+    sampler.prepare (48000);
+    dfx::Sample sample;
+    sample.bpm = 60;
+    sample.frames.resize (13000, { 0.25f, 0.25f });
+    sample.frames[0][0] = 0.75f;
+    sample.frames[4][0] = 0.5f;
+    dfx::BuildControls controls;
+    controls.on = true;
+    controls.amount = 1;
+    controls.colorType = 1;
+    controls.color = -1;
+    dfx::BuildMotion motion;
+    motion.prepare (48000);
+    const auto at = [&] (int i) {
+        const double ppq = 0.125 - 5e-10 + i / 24000.0;
+        const auto frame = motion.next (controls, ppq, true);
+        return sampler.process (controls, { nullptr, &sample, nullptr }, ppq, 1.0 / 24000, true, frame).roll[0];
+    };
+    CHECK_EQ (at (0), 0.0f);
+    CHECK_EQ (at (1), 0.75f);
+    CHECK_EQ (at (2), 0.5f); // 120/60 BPM times +12 st, independent of COLOR
+    for (int i = 3; i <= 3000; ++i) at (i);
+    CHECK_EQ (at (3001), 1.0f);
+    for (int i = 3002; i < 3049; ++i) at (i);
+    CHECK_EQ (at (3049), 0.375f);
+    for (int i = 3050; i < 3097; ++i) at (i);
+    CHECK_EQ (at (3097), 0.25f);
 }

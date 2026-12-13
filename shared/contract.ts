@@ -366,7 +366,7 @@ export type GlobalParams = {
 // layout, which is the host's parameter order: never reorder it or rename an id, only append. So
 // the order is the globals, the SINGLE kinds of the first release, the STEP rows, then the SINGLE
 // kinds added since (SINGLE_KINDS_AFTER_STEP), each kind's on, amount, a and b.
-// The first 53 ids keep AU version 1. BUILD UPS appends version 2 after DELAY. Values cross the bridge in the units of their spec (plain values):
+// The first 53 ids keep AU version 1. The next 19 use version 2 and the five after sampler.volume use version 3. Values cross the bridge in the units of their spec (plain values):
 // a bool is 0 or 1, a choice its index.
 
 export type SingleParamId = `${SingleFxKind}.${SingleSlot}`;
@@ -379,11 +379,20 @@ export type GlobalParamId = "mode" | "mix" | "output" | "bypass";
 // ---------------------------------------------------------------------------------------------
 // BUILD UPS. All controls follow the same sample as the delayed input. Enter and leave over
 // MODE_XFADE_MS. Stopped modes lose their tails. At rest the delayed bits pass unchanged.
-// buildMacro(b) in shared/build.ts, after smoothing amount over 20 ms, in signal order:
+// START BUILD toggles on rising edges. Count the armed wait as running. Capture LENGTH
+// in bars at the edge and start at the next strictly later 4-beat bar, or the current
+// ppq when stopped. Auto progress is clamp((ppq - startPpq) / (4 * bars)). At the end
+// fire the drop, clear auto and never latch. STOP cancels even a pending drop and fades
+// auto linearly to zero in 50 ms. autoPressed is the button, auto is the delayed run.
+// buildMacro(b) in shared/build.ts uses max(amount smoothed over 20 ms, auto progress):
 // - Signalsmith PITCH shifts 12 clamp(4b - 3)^2 semitones, sleeping at zero, latency unchanged.
+// - Add ROLL before the filter. Silent below .02, then 1/2/4/8 hits per beat from
+//   .02/.5/.75/.875, at -18 + 18b dB plus VOLUME. While playing,
+//   restart rollSound at delayed ppq multiples of 1/rate with a 2 ms fade of the old
+//   read. Multiply its BPM speed by 2^(macro pitch / 12), independent of PITCH UP.
+//   The macro never gates the input.
 // - TPT HPF (k=1) at 20 * 100^b Hz, bypassed at zero.
-// - ROLL depth clamp(2b - 1), with 1/2/4/8 cycles per beat from 0/.7/.85/.95. Subtract
-//   depth from unity gain in the second half of each delayed ppq cycle, edges smoothed 2 ms.
+// - ROLL UP alone gates the second half of each quarter-beat cycle, edges smoothed 2 ms.
 // - Add fixed-seed Mulberry32 white noise through a TPT band-pass (k=.7, 400 * 20^n Hz),
 //   at .25 n^2 RMS, n = clamp((b - .25) / .75). All clamps here are to [0,1].
 // - Send .6 b^2 to a dedicated stereo reverb (room .85, damping .3, fully wet), add its
@@ -395,11 +404,12 @@ export type GlobalParamId = "mode" | "mix" | "output" | "bypass";
 // halved each elapsed beat to 1/32, with DelayTap crossfades. Feedback .8 through a 4 kHz
 // one-pole. Release fades the send, allowing the line to ring out.
 //
-// DROP arms on a rising edge. Freeze the phrase length at that instant (4 beats per bar).
-// Land on the first strictly subsequent multiple of that length in delayed ppq, immediately
-// when stopped. Fire D there, mark dropped, fade all build effects including tails to zero
-// in 10 ms and ignore macro and levers until amount crosses from >= .05 to < .05.
-// A DROP at zero remains latched until that crossing. Pads remain available.
+// DROP NOW arms on a rising edge and lands at the next strictly later 4-beat bar
+// (immediately when stopped). End any run there. Every landing triggers hitSound on
+// that sample, with BPM sync and VOLUME, outside COLOR and the manual pad retrigger.
+// Fade build effects and tails to dry in 10 ms. Only manual drops with the fader at
+// or above .05 latch dropped and suppress macro and levers until it falls below .05.
+// Manual pads remain available.
 // Pads A..D are independent one-shots. A rising edge restarts the corresponding sample at
 // frame zero, fading the previous read over 2 ms. Linear interpolation at host BPM / pad BPM,
 // or unity when bpm is null. Changing banks stops the voices. While playing, SAMPLE ROLL
@@ -415,8 +425,8 @@ export type GlobalParamId = "mode" | "mix" | "output" | "bypass";
 // 11 user banks with design labels only.
 // Read ~/Library/Application Support/<product name>/banks.json at construction. Version 1
 // contains banks with name, kind and four {name, path (absolute), bpm (nullable)} pads.
-// Reserve two of the 64 indices for factory synthesis at prepare. Decode only the selected
-// user bank (WAV/AIFF, at most 120 s, resampled to engine rate) on a worker. Missing,
+// Reserve two of the 64 indices for factory synthesis at prepare. Decode the browsed bank and
+// independently the roll and hit pads (WAV/AIFF, at most 120 s, resampled to engine rate) on a worker. Missing,
 // unreadable and pending pads are silent and report loaded=false. No paths cross the bridge.
 // 909 FACTORY uses noise bursts, pitched bodies and metallic square waves. BUILD FACTORY
 // has a 4 s rising band-pass, 2 s falling noise, a 1.5 s sine from 50 to 35 Hz and the
@@ -424,7 +434,7 @@ export type GlobalParamId = "mode" | "mix" | "output" | "bypass";
 //
 // BUILD UPS takes precedence over the two-position mode parameter. Its saved normalized
 // automation stays intact. The UI sees both the effective mode and the underlying baseMode.
-// DROP and the four pads are momentary: send 1 on press and 0 on release.
+// START BUILD, DROP and the four pads are momentary: send 1 on press and 0 on release.
 export const LEVER_TYPES = ["NOISE UP", "FILTER UP", "SPIRAL UP", "REVERB UP", "ROLL UP", "PITCH UP"] as const;
 export const ROLL_RATES = ["OFF", "1/8", "1/4", "1/2", "1", "2", "1/6", "1/3", "2/3", "3/4", "4"] as const;
 export const COLOR_TYPES = ["FILTER", "PITCH", "DECAY", "SWING", "ECHO", "SPACE"] as const;
@@ -432,6 +442,8 @@ export const BUILD_LENGTHS = ["4", "8", "16", "32"] as const;
 export const PAD_IDS = ["a", "b", "c", "d"] as const;
 export type BuildParamId =
   | `build.${"on" | "amount" | "length" | "drop"}`
+  | "build.auto"
+  | `build.${"roll" | "hit"}.${"bank" | "pad"}`
   | `build.lever${1 | 2 | 3}.${"on" | "type"}`
   | `sampler.${"bank" | "roll" | "color" | "colorType" | "volume"}`
   | `sampler.pad.${(typeof PAD_IDS)[number]}`;
@@ -439,7 +451,12 @@ export type ParamId = GlobalParamId | SingleParamId | StepParamId | BuildParamId
 
 export type Pad = { name: string; seconds: number; bpm: number | null; loaded: boolean };
 export type Bank = { name: string; kind: "classic" | "basic" | "complex"; source: "user" | "factory"; pads: Pad[] };
+export type BuildSound = { bank: number; pad: number; name: string; loaded: boolean };
 export type BuildState = {
+  autoPressed: boolean;
+  auto: { running: boolean; startPpq: number; bars: number };
+  rollSound: BuildSound;
+  hitSound: BuildSound;
   on: boolean;
   amount: number;
   length: number;
@@ -514,6 +531,11 @@ function buildParams(): readonly ParamSpec[] {
   return [
     ...[...out, ...afterStep.flatMap(singleParams)].map((p) => ({ ...p, version: 1 })),
     ...build.map((p) => ({ ...p, version: 2 })),
+    { id: "build.auto", name: "START BUILD", type: "bool", default: 0, version: 3 },
+    { id: "build.roll.bank", name: "ROLL BANK", type: "int", min: 0, max: 63, default: 0, step: 1, version: 3 },
+    { id: "build.roll.pad", name: "ROLL SOUND", type: "choice", choices: ["A", "B", "C", "D"], default: 0, version: 3 },
+    { id: "build.hit.bank", name: "HIT BANK", type: "int", min: 0, max: 63, default: 0, step: 1, version: 3 },
+    { id: "build.hit.pad", name: "DROP HIT", type: "choice", choices: ["A", "B", "C", "D"], default: 3, version: 3 },
   ];
 }
 
